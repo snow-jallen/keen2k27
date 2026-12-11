@@ -1,0 +1,29 @@
+{
+  "profiles": {
+    "Play": {
+      "commandName": "Executable",
+      "executablePath": "%GODOT%",
+      "commandLineArgs": "--path .",
+      "workingDirectory": ".",
+      "nativeDebugging": false
+    },
+    "Play (skip title)": {
+      "commandName": "Executable",
+      "executablePath": "%GODOT%",
+      "commandLineArgs": "--path . -- --autostart",
+      "workingDirectory": "."
+    },
+    "Self-test": {
+      "commandName": "Executable",
+      "executablePath": "%GODOT%",
+      "commandLineArgs": "--path . -- --selftest",
+      "workingDirectory": "."
+    },
+    "Editor": {
+      "commandName": "Executable",
+      "executablePath": "%GODOT%",
+      "commandLineArgs": "--path . --editor",
+      "workingDirectory": "."
+    }
+  }
+}

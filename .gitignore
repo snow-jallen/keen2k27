@@ -2,3 +2,8 @@
 /android/
 *.translation
 export_presets.cfg
+bin/
+obj/
+.vs/
+.idea/
+*.user
