@@ -14,6 +14,7 @@ namespace PogoPatrol;
 ///   --join=IP            join a LAN game directly
 ///   --browse             open the LAN game browser
 ///   --warp=x,y,z --yaw=deg --pogo   place the local player
+///   --gallery            pose a glorb and a drone in front of the camera
 ///   --shot=file.png [--shotdelay=s]  save a screenshot and quit
 ///   --selftest           scripted solo playthrough; prints SELFTEST PASS/FAIL
 ///   --nettest            client: grab the red keycard via the host, then report
@@ -528,6 +529,15 @@ public partial class Main : Node
 			p.Rig.Yaw = Mathf.DegToRad(yaw.ToFloat());
 		if (_args.ContainsKey("pogo"))
 			p.Pogo = true;
+		if (_args.ContainsKey("gallery"))
+		{
+			// Pose a glorb and a drone right in front of the camera for close-up screenshots.
+			var fwd = p.Rig.YawBasis().Z * -1f;
+			var right = p.Rig.YawBasis().X;
+			_level.AddChild(new Glorb { Level = _level, Position = p.GlobalPosition + fwd * 2.6f - right * 1.1f });
+			var s = p.GlobalPosition + fwd * 3.2f + right * 1.3f + Vector3.Up * 1.6f;
+			_level.AddChild(new Sentry { Level = _level, Position = s, PointA = s, PointB = s });
+		}
 		p.Rig.Snap();
 	}
 

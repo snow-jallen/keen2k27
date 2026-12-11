@@ -32,6 +32,13 @@ public partial class Glorb : CharacterBody3D, IEnemy
 	Node3D _model;
 	Node3D _stars;
 	StandardMaterial3D _bodyMat;
+	StandardMaterial3D _coreMat;
+	readonly Node3D[] _stalks = new Node3D[2];
+	readonly Node3D[] _eyes = new Node3D[2];
+	Node3D _mouth;
+	float _stalkAng;
+	float _stalkVel;
+	float _blinkT = 1.5f;
 
 	public override void _Ready()
 	{
@@ -206,7 +213,8 @@ public partial class Glorb : CharacterBody3D, IEnemy
 		{
 			CollisionLayer = 0;
 			_deadT = 0f;
-			_bodyMat.AlbedoColor = new Color(0.4f, 0.3f, 0.45f);
+			_bodyMat.AlbedoColor = new Color(0.4f, 0.3f, 0.45f, 0.9f);
+			_coreMat.EmissionEnergyMultiplier = 0f;
 			Sfx.I.Play("zap");
 			Kit.Burst(GetParent(), AimPoint(), new Color(0.9f, 0.4f, 1f), 18, 5f);
 			Kit.FloatText(GetParent(), GlobalPosition + new Vector3(0, 1.4f, 0), "+100", new Color(1f, 0.9f, 0.4f));
@@ -257,30 +265,92 @@ public partial class Glorb : CharacterBody3D, IEnemy
 		_model.Rotation = r;
 		if (_stars.Visible)
 			_stars.RotateY(delta * 5f);
+
+		// Eyestalks lag behind hops and landings on a spring.
+		float stalkTarget = (_airborne ? 0.35f : 0f) - _squash * 0.5f;
+		_stalkVel += ((stalkTarget - _stalkAng) * 90f - _stalkVel * 5f) * delta;
+		_stalkAng += _stalkVel * delta;
+		for (int i = 0; i < 2; i++)
+		{
+			float side = i == 0 ? -1f : 1f;
+			_stalks[i].Rotation = new Vector3(_stalkAng, 0, -side * (0.3f + Mathf.Sin(_clock * 3f + i) * 0.06f));
+		}
+
+		// Eyes follow the camera, roll when stunned, blink now and then, close when knocked out.
+		var cam = GetViewport().GetCamera3D();
+		_blinkT -= delta;
+		if (_blinkT < -0.12f)
+			_blinkT = _rng.RandfRange(1.5f, 4f);
+		float lid = State == DeadState ? 0.12f : _blinkT < 0f ? 0.15f : 1f;
+		foreach (var e in _eyes)
+		{
+			if (State == Stunned)
+				e.Rotation = new Vector3(Mathf.Sin(_clock * 9f) * 0.6f, Mathf.Cos(_clock * 9f) * 0.6f, 0);
+			else if (cam != null && State == Roam && e.GlobalPosition.DistanceSquaredTo(cam.GlobalPosition) > 0.05f)
+				e.LookAt(cam.GlobalPosition, Vector3.Up);
+			e.Scale = new Vector3(1f, lid, 1f);
+		}
+		_mouth.Scale = new Vector3(1f, _airborne ? 1.6f : State == Stunned ? 0.5f : 1f, 1f);
+		_coreMat.EmissionEnergyMultiplier = State == DeadState ? 0f : 1.4f + Mathf.Sin(_clock * 4f) * 0.4f;
 	}
 
 	void BuildModel()
 	{
 		_model = Kit.Pivot(this);
+		// See-through jelly with a glowing core and bubbles floating inside.
 		_bodyMat = new StandardMaterial3D
 		{
-			AlbedoColor = new Color(0.72f, 0.28f, 0.9f),
-			Roughness = 0.25f,
+			Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+			AlbedoColor = new Color(0.78f, 0.3f, 0.95f, 0.72f),
+			Roughness = 0.12f,
+			MetallicSpecular = 0.9f,
 			ClearcoatEnabled = true,
 			RimEnabled = true,
-			Rim = 0.5f,
+			Rim = 0.7f,
+			RimTint = 0.4f,
 		};
-		var white = Kit.Col(new Color(0.97f, 0.97f, 0.97f), 0.3f);
-		var black = Kit.Col(new Color(0.03f, 0.03f, 0.05f), 0.2f);
-		Kit.Mi(_model, Kit.Sphere(0.55f, 0.95f), _bodyMat, new Vector3(0, 0.48f, 0));
-		Kit.Mi(_model, Kit.Sphere(0.38f, 0.6f), Kit.Col(new Color(0.95f, 0.62f, 0.95f), 0.4f), new Vector3(0, 0.4f, -0.22f));
-		Kit.Mi(_model, Kit.Sphere(0.13f, 0.08f), Kit.Col(new Color(0.15f, 0.02f, 0.1f)), new Vector3(0, 0.52f, -0.5f), new Vector3(0.3f, 0, 0));
-		foreach (float side in new[] { -1f, 1f })
+		_coreMat = new StandardMaterial3D
 		{
-			Kit.Mi(_model, Kit.Cyl(0.035f, 0.045f, 0.5f), _bodyMat, new Vector3(side * 0.2f, 1.05f, -0.05f), new Vector3(0, 0, -side * 0.35f));
-			Kit.Mi(_model, Kit.Sphere(0.14f), white, new Vector3(side * 0.3f, 1.36f, -0.05f));
-			Kit.Mi(_model, Kit.Sphere(0.065f), black, new Vector3(side * 0.3f, 1.37f, -0.17f));
-			Kit.Mi(_model, Kit.Sphere(0.16f, 0.14f), Kit.Col(new Color(0.45f, 0.15f, 0.6f)), new Vector3(side * 0.25f, 0.05f, -0.12f));
+			AlbedoColor = new Color(1f, 0.5f, 0.85f),
+			EmissionEnabled = true,
+			Emission = new Color(1f, 0.35f, 0.8f),
+			EmissionEnergyMultiplier = 1.4f,
+		};
+		var white = Kit.Col(new Color(0.97f, 0.97f, 0.97f), 0.2f);
+		var black = Kit.Col(new Color(0.03f, 0.03f, 0.05f), 0.15f);
+		var spot = Kit.Col(new Color(0.5f, 0.16f, 0.7f), 0.4f);
+		var bubble = Kit.Glass(new Color(1f, 0.85f, 1f, 0.35f));
+		var body = Kit.Mi(_model, Kit.Sphere(0.55f, 0.95f, 32), _bodyMat, new Vector3(0, 0.48f, 0));
+		body.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+		Kit.Mi(_model, Kit.Sphere(0.2f), _coreMat, new Vector3(0, 0.5f, 0.05f));
+		foreach (var (p, r) in new[] { (new Vector3(0.2f, 0.65f, 0.1f), 0.06f), (new Vector3(-0.15f, 0.35f, 0.18f), 0.05f), (new Vector3(0.05f, 0.75f, -0.15f), 0.04f) })
+			Kit.Mi(_model, Kit.Sphere(r, -1f, 10), bubble, p);
+		Kit.Mi(_model, Kit.Sphere(0.38f, 0.6f), Kit.Col(new Color(0.98f, 0.68f, 0.95f), 0.35f), new Vector3(0, 0.38f, -0.24f));
+		// freckle spots across the back
+		for (int i = 0; i < 7; i++)
+		{
+			float a = Mathf.Pi * 0.35f + i * 0.33f;
+			float h = 0.35f + (i % 3) * 0.17f;
+			float ring = Mathf.Sqrt(Mathf.Max(0f, 1f - Mathf.Pow((h - 0.48f) / 0.475f, 2f))) * 0.54f;
+			Kit.Mi(_model, Kit.Sphere(0.06f + (i % 2) * 0.025f, -1f, 10), spot, new Vector3(Mathf.Cos(a) * ring, h, Mathf.Sin(a) * ring), null, new Vector3(1f, 1f, 0.5f));
+		}
+		// mouth with a tongue and two little teeth
+		_mouth = Kit.Pivot(_model, new Vector3(0, 0.5f, -0.5f), new Vector3(0.3f, 0, 0));
+		Kit.Mi(_mouth, Kit.Sphere(0.14f, 0.09f), Kit.Col(new Color(0.2f, 0.02f, 0.1f)), null, null, new Vector3(1f, 1f, 0.5f));
+		Kit.Mi(_mouth, Kit.Sphere(0.06f), Kit.Col(new Color(1f, 0.4f, 0.5f), 0.4f), new Vector3(0, -0.02f, -0.02f), null, new Vector3(1.2f, 0.6f, 0.6f));
+		foreach (float side in new[] { -1f, 1f })
+			Kit.Mi(_mouth, Kit.Box(new Vector3(0.035f, 0.035f, 0.02f)), white, new Vector3(side * 0.04f, 0.03f, -0.03f));
+		// eyestalks: wobbly pivots with eyes that track the camera
+		for (int i = 0; i < 2; i++)
+		{
+			float side = i == 0 ? -1f : 1f;
+			_stalks[i] = Kit.Pivot(_model, new Vector3(side * 0.14f, 0.85f, -0.05f));
+			Kit.Mi(_stalks[i], Kit.Cyl(0.035f, 0.05f, 0.5f), _bodyMat, new Vector3(0, 0.25f, 0));
+			_eyes[i] = Kit.Pivot(_stalks[i], new Vector3(0, 0.55f, 0));
+			Kit.Mi(_eyes[i], Kit.Sphere(0.15f), white);
+			Kit.Mi(_eyes[i], Kit.Sphere(0.075f), black, new Vector3(0, 0, -0.105f), null, new Vector3(1f, 1f, 0.6f));
+			Kit.Mi(_eyes[i], Kit.Sphere(0.022f), Kit.Glow(Colors.White, 1.5f), new Vector3(0.03f, 0.035f, -0.15f));
+			Kit.Mi(_model, Kit.Sphere(0.16f, 0.14f), spot, new Vector3(side * 0.25f, 0.05f, -0.12f));
 		}
 		_stars = Kit.Pivot(_model, new Vector3(0, 1.7f, 0));
 		for (int i = 0; i < 3; i++)

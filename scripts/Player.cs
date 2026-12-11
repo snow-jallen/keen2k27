@@ -59,12 +59,28 @@ public partial class Player : CharacterBody3D
 
 	Node3D _model;
 	Node3D _body;
+	Node3D _torso;
+	Node3D _head;
 	Node3D _legL;
 	Node3D _legR;
+	Node3D _shinL;
+	Node3D _shinR;
 	Node3D _armL;
 	Node3D _armR;
+	Node3D _foreL;
+	Node3D _foreR;
+	Node3D _antenna;
+	Node3D _eyes;
+	Node3D _jetFlames;
 	Node3D _pogoStick;
 	Node3D _spring;
+	float _land;
+	float _antAng;
+	float _antVel;
+	float _blinkT = 2f;
+	float _prevVy;
+	float _puppetPrevY;
+	float _t;
 
 	public override void _Ready()
 	{
@@ -197,7 +213,7 @@ public partial class Player : CharacterBody3D
 			r.Y = Mathf.LerpAngle(r.Y, Mathf.Atan2(-dir.X, -dir.Z), 1f - Mathf.Exp(-14f * delta));
 			_model.Rotation = r;
 		}
-		Animate(delta, new Vector2(Velocity.X, Velocity.Z).Length(), _onFloor, _aimT > 0f);
+		Animate(delta, new Vector2(Velocity.X, Velocity.Z).Length(), Velocity.Y, _onFloor, _aimT > 0f);
 		_model.Visible = Invuln <= 0f || Mathf.PosMod(Invuln, 0.2f) < 0.12f;
 	}
 
@@ -419,49 +435,110 @@ public partial class Player : CharacterBody3D
 		var r = _model.Rotation;
 		r.Y = Mathf.LerpAngle(r.Y, _netYaw, 1f - Mathf.Exp(-16f * delta));
 		_model.Rotation = r;
-		Animate(delta, _netHSpeed, _onFloor, _netAim);
+		float vy = (GlobalPosition.Y - _puppetPrevY) / Mathf.Max(delta, 0.001f);
+		_puppetPrevY = GlobalPosition.Y;
+		Animate(delta, _netHSpeed, vy, _onFloor, _netAim);
 	}
 
 	// --- visuals ---------------------------------------------------------------------
 
-	void Animate(float delta, float hspeed, bool onFloor, bool aiming)
+	void Animate(float delta, float hspeed, float vy, bool onFloor, bool aiming)
 	{
+		_t += delta;
 		_squash = Mathf.MoveToward(_squash, 0f, delta * 4f);
 		_pogoStick.Visible = Pogo;
 		float k = 1f - Mathf.Exp(-14f * delta);
-		float legL, legR, armL, armR, bodyY = 0f;
+		float amt = Mathf.Clamp(hspeed / WalkSpeed, 0f, 1f);
+
+		// Landing squash: a hard downward speed that suddenly stops.
+		if (onFloor && _prevVy < -6f && !Pogo)
+			_land = Mathf.Clamp(-_prevVy / 18f, 0.3f, 1f);
+		_prevVy = onFloor ? 0f : vy;
+		_land = Mathf.MoveToward(_land, 0f, delta * 5f);
+
+		float legL, legR, shinL, shinR, armL, armR, foreL, foreR, lean, bodyY = 0f;
 		if (Pogo)
 		{
 			bodyY = 0.55f - _squash * 0.2f;
 			_spring.Scale = new Vector3(1f, 1f - _squash * 0.5f, 1f);
-			legL = legR = -0.15f;
-			armL = armR = 0.9f;
+			legL = legR = 0.35f + _squash * 0.4f;
+			shinL = shinR = -0.55f - _squash * 0.6f;
+			armL = armR = 0.75f;
+			foreL = foreR = 0.6f;
+			lean = -0.08f;
 		}
 		else if (onFloor)
 		{
-			float amt = Mathf.Clamp(hspeed / WalkSpeed, 0f, 1f);
 			_walkPhase += hspeed * delta * 1.7f;
-			float swing = Mathf.Sin(_walkPhase) * amt * 0.8f;
+			float s = Mathf.Sin(_walkPhase);
+			float swing = s * amt * 0.85f;
 			legL = swing;
 			legR = -swing;
-			armL = -swing * 0.7f;
-			armR = swing * 0.7f;
-			bodyY = Mathf.Abs(Mathf.Cos(_walkPhase)) * 0.06f * amt;
+			// bend the knee of whichever leg is swinging through
+			shinL = -(0.1f + Mathf.Max(0f, Mathf.Cos(_walkPhase)) * 1.1f) * amt;
+			shinR = -(0.1f + Mathf.Max(0f, -Mathf.Cos(_walkPhase)) * 1.1f) * amt;
+			armL = -swing * 0.75f;
+			armR = swing * 0.75f;
+			foreL = foreR = 0.25f + 0.35f * amt;
+			lean = -0.14f * amt;
+			bodyY = Mathf.Abs(Mathf.Cos(_walkPhase)) * 0.07f * amt + Mathf.Sin(_t * 2.2f) * 0.008f * (1f - amt);
 		}
 		else
 		{
-			legL = 0.6f;
-			legR = -0.4f;
-			armL = 2.4f;
-			armR = 0.5f;
+			// rising: tuck one knee; falling: arms up and legs reaching for the ground
+			bool rising = vy > 0f;
+			legL = rising ? 1.0f : 0.35f;
+			legR = rising ? -0.35f : 0.1f;
+			shinL = rising ? -1.3f : -0.35f;
+			shinR = rising ? -0.5f : -0.2f;
+			armL = rising ? 2.6f : 1.9f;
+			armR = rising ? 0.4f : 1.4f;
+			foreL = 0.3f;
+			foreR = 0.5f;
+			lean = rising ? -0.1f : 0.06f;
 		}
 		if (aiming)
-			armR = 1.5f;
+		{
+			armR = 1.55f;
+			foreR = 0f;
+		}
+		bodyY -= _land * 0.18f;
 		_body.Position = new Vector3(0, Mathf.Lerp(_body.Position.Y, bodyY, k), 0);
+		var br = _body.Rotation;
+		br.X = Mathf.Lerp(br.X, lean, k);
+		_body.Rotation = br;
+		_model.Scale = new Vector3(1f + _land * 0.12f, 1f - _land * 0.16f, 1f + _land * 0.12f);
+		_torso.Scale = new Vector3(1f, 1f + Mathf.Sin(_t * 2.2f) * 0.015f, 1f);
 		SwingX(_legL, legL, k);
 		SwingX(_legR, legR, k);
+		SwingX(_shinL, shinL, k);
+		SwingX(_shinR, shinR, k);
 		SwingX(_armL, armL, k);
 		SwingX(_armR, armR, k);
+		SwingX(_foreL, foreL, k);
+		SwingX(_foreR, foreR, k);
+		var hr = _head.Rotation;
+		hr.X = Mathf.Lerp(hr.X, -lean * 0.6f + (onFloor ? 0f : 0.12f), k);
+		hr.Z = Mathf.Lerp(hr.Z, Mathf.Sin(_walkPhase * 0.5f) * 0.05f * amt, k);
+		_head.Rotation = hr;
+
+		// Springy antenna, kicked by vertical motion.
+		float target = Mathf.Clamp(-vy * 0.04f, -0.6f, 0.6f) + amt * 0.25f;
+		_antVel += ((target - _antAng) * 140f - _antVel * 7f) * delta;
+		_antAng += _antVel * delta;
+		_antenna.Rotation = new Vector3(_antAng, 0, 0);
+
+		// Blink every few seconds.
+		_blinkT -= delta;
+		if (_blinkT < -0.12f)
+			_blinkT = (float)GD.RandRange(2.0, 4.5);
+		_eyes.Scale = new Vector3(1f, _blinkT < 0f ? 0.1f : 1f, 1f);
+
+		// Jetpack puffs while airborne (not on the pogo stick).
+		bool jets = !onFloor && !Pogo;
+		_jetFlames.Visible = jets;
+		if (jets)
+			_jetFlames.Scale = new Vector3(1f, (float)GD.RandRange(0.7, 1.2) * (vy > 0f ? 1.3f : 0.7f), 1f);
 	}
 
 	static void SwingX(Node3D n, float target, float k)
@@ -478,46 +555,87 @@ public partial class Player : CharacterBody3D
 		var root = Kit.Pivot(_model);
 		root.Scale = Vector3.One * 0.85f;
 		_body = Kit.Pivot(root);
-		var suit = Kit.Col(SuitColors[ColorIndex % SuitColors.Length], 0.55f);
-		var white = Kit.Col(new Color(0.95f, 0.95f, 0.92f), 0.4f);
-		var dark = Kit.Col(new Color(0.2f, 0.22f, 0.27f), 0.5f, 0.3f);
+		var suitColor = SuitColors[ColorIndex % SuitColors.Length];
+		var suit = Kit.Col(suitColor, 0.5f);
+		var suitDark = Kit.Col(suitColor.Darkened(0.45f), 0.55f);
+		var white = Kit.Col(new Color(0.95f, 0.95f, 0.92f), 0.35f);
+		var dark = Kit.Col(new Color(0.17f, 0.18f, 0.22f), 0.45f, 0.4f);
 		var skin = Kit.Col(new Color(0.96f, 0.76f, 0.6f), 0.7f);
-		var metal = Kit.Col(new Color(0.7f, 0.72f, 0.78f), 0.25f, 0.9f);
+		var hair = Kit.Col(new Color(0.35f, 0.2f, 0.12f), 0.8f);
+		var metal = Kit.Col(new Color(0.72f, 0.74f, 0.8f), 0.25f, 0.9f);
+		var core = Kit.Glow(new Color(0.25f, 0.9f, 1f), 3f);
 
-		// Torso, chest plate, belt and jetpack.
-		Kit.Mi(_body, Kit.Cap(0.3f, 0.85f), suit, new Vector3(0, 1.02f, 0));
-		Kit.Mi(_body, Kit.Box(new Vector3(0.38f, 0.26f, 0.08f)), white, new Vector3(0, 1.12f, -0.26f));
-		Kit.Mi(_body, Kit.Sphere(0.06f), Kit.Glow(new Color(0.2f, 0.9f, 1f), 3f), new Vector3(0, 1.12f, -0.31f));
-		Kit.Mi(_body, Kit.Cyl(0.31f, 0.31f, 0.1f), dark, new Vector3(0, 0.76f, 0));
-		Kit.Mi(_body, Kit.Box(new Vector3(0.12f, 0.1f, 0.06f)), Kit.Col(new Color(1f, 0.85f, 0.2f), 0.3f, 0.8f), new Vector3(0, 0.76f, -0.3f));
-		Kit.Mi(_body, Kit.Box(new Vector3(0.42f, 0.48f, 0.22f)), metal, new Vector3(0, 1.08f, 0.3f));
-		foreach (float sx in new[] { -0.12f, 0.12f })
-			Kit.Mi(_body, Kit.Cyl(0.06f, 0.08f, 0.16f), dark, new Vector3(sx, 0.78f, 0.33f));
-
-		// Head inside a glass bubble helmet with an antenna.
-		Kit.Mi(_body, Kit.Sphere(0.24f), skin, new Vector3(0, 1.62f, 0));
-		Kit.Mi(_body, Kit.Sphere(0.235f, 0.3f), Kit.Col(new Color(0.85f, 0.3f, 0.1f), 0.8f), new Vector3(0, 1.75f, 0.03f));
-		foreach (float sx in new[] { -0.085f, 0.085f })
+		// Torso: suit, chest plate with a glowing core, belt and pouches.
+		_torso = Kit.Pivot(_body, new Vector3(0, 0.78f, 0));
+		Kit.Mi(_torso, Kit.Cap(0.3f, 0.72f), suit, new Vector3(0, 0.32f, 0));
+		Kit.Mi(_torso, Kit.Sphere(0.2f), white, new Vector3(0, 0.38f, -0.22f), null, new Vector3(1.45f, 1.1f, 0.5f));
+		Kit.Mi(_torso, Kit.Sphere(0.065f), core, new Vector3(0, 0.38f, -0.32f));
+		Kit.Mi(_torso, Kit.Torus(0.06f, 0.09f), metal, new Vector3(0, 0.38f, -0.31f), new Vector3(Mathf.Pi / 2, 0, 0));
+		Kit.Mi(_torso, Kit.Cyl(0.315f, 0.31f, 0.11f, 20), dark, new Vector3(0, 0.03f, 0));
+		Kit.Mi(_torso, Kit.Box(new Vector3(0.14f, 0.1f, 0.05f)), Kit.Col(new Color(1f, 0.82f, 0.2f), 0.3f, 0.8f), new Vector3(0, 0.03f, -0.31f));
+		foreach (float sx in new[] { -1f, 1f })
 		{
-			Kit.Mi(_body, Kit.Sphere(0.065f), white, new Vector3(sx, 1.65f, -0.19f));
-			Kit.Mi(_body, Kit.Sphere(0.035f), Kit.Col(new Color(0.05f, 0.05f, 0.1f), 0.2f), new Vector3(sx, 1.65f, -0.245f));
+			Kit.Mi(_torso, Kit.Box(new Vector3(0.12f, 0.13f, 0.08f)), suitDark, new Vector3(sx * 0.24f, -0.02f, -0.2f), new Vector3(0, sx * 0.5f, 0));
+			Kit.Mi(_torso, Kit.Box(new Vector3(0.05f, 0.3f, 0.02f)), suitDark, new Vector3(sx * 0.13f, 0.42f, -0.27f));
+			// shoulder pads
+			Kit.Mi(_torso, Kit.Sphere(0.15f), white, new Vector3(sx * 0.33f, 0.6f, 0), null, new Vector3(1f, 0.72f, 1.05f));
 		}
-		Kit.Mi(_body, Kit.Box(new Vector3(0.12f, 0.025f, 0.02f)), Kit.Col(new Color(0.5f, 0.15f, 0.15f)), new Vector3(0, 1.53f, -0.225f));
-		var helmet = Kit.Mi(_body, Kit.Sphere(0.37f), Kit.Glass(new Color(0.6f, 0.9f, 1f, 0.18f)), new Vector3(0, 1.64f, 0));
-		helmet.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-		Kit.Mi(_body, Kit.Torus(0.22f, 0.33f), white, new Vector3(0, 1.32f, 0));
-		Kit.Mi(_body, Kit.Cyl(0.015f, 0.015f, 0.25f), metal, new Vector3(0.12f, 2.08f, 0.05f));
-		Kit.Mi(_body, Kit.Sphere(0.05f), Kit.Glow(new Color(1f, 0.2f, 0.2f), 4f), new Vector3(0.12f, 2.22f, 0.05f));
+		// Jetpack: back plate, twin tanks, nozzles and (hidden) flames.
+		Kit.Mi(_torso, Kit.Box(new Vector3(0.44f, 0.5f, 0.14f)), dark, new Vector3(0, 0.36f, 0.3f));
+		_jetFlames = Kit.Pivot(_torso, new Vector3(0, -0.05f, 0.4f));
+		foreach (float sx in new[] { -0.13f, 0.13f })
+		{
+			Kit.Mi(_torso, Kit.Cap(0.1f, 0.5f), metal, new Vector3(sx, 0.38f, 0.4f));
+			Kit.Mi(_torso, Kit.Cyl(0.105f, 0.105f, 0.08f), suit, new Vector3(sx, 0.5f, 0.4f));
+			Kit.Mi(_torso, Kit.Cyl(0.06f, 0.09f, 0.1f), dark, new Vector3(sx, 0.1f, 0.4f));
+			var f = Kit.Mi(_jetFlames, Kit.Cyl(0.07f, 0f, 0.4f, 10), Kit.Glow(new Color(1f, 0.6f, 0.2f), 5f), new Vector3(sx, -0.15f, 0));
+			f.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		}
+		_jetFlames.Visible = false;
+		Kit.Mi(_torso, Kit.Torus(0.17f, 0.27f), white, new Vector3(0, 0.67f, 0));
 
-		// Limbs on pivots so they can swing.
-		_armL = Limb(_body, new Vector3(-0.38f, 1.28f, 0), suit, white, 0.09f, 0.5f);
-		_armR = Limb(_body, new Vector3(0.38f, 1.28f, 0), suit, white, 0.09f, 0.5f);
-		var gun = Kit.Pivot(_armR, new Vector3(0, -0.6f, -0.06f));
-		Kit.Mi(gun, Kit.Box(new Vector3(0.09f, 0.32f, 0.12f)), Kit.Col(new Color(0.1f, 0.7f, 0.65f), 0.35f, 0.4f), new Vector3(0, -0.08f, 0));
-		Kit.Mi(gun, Kit.Cyl(0.035f, 0.035f, 0.12f), metal, new Vector3(0, -0.28f, 0));
-		Kit.Mi(gun, Kit.Sphere(0.04f), Kit.Glow(new Color(0.3f, 1f, 1f), 3f), new Vector3(0, -0.35f, 0));
-		_legL = Leg(_body, new Vector3(-0.14f, 0.72f, 0), suit, dark);
-		_legR = Leg(_body, new Vector3(0.14f, 0.72f, 0), suit, dark);
+		// Head: big friendly face inside a glass bubble helmet.
+		_head = Kit.Pivot(_body, new Vector3(0, 1.47f, 0));
+		Kit.Mi(_head, Kit.Sphere(0.27f), skin, new Vector3(0, 0.2f, 0));
+		Kit.Mi(_head, Kit.Sphere(0.285f), hair, new Vector3(0, 0.27f, 0.05f), null, new Vector3(1f, 0.8f, 1f));
+		for (int i = 0; i < 3; i++) // fringe
+			Kit.Mi(_head, Kit.Sphere(0.09f), hair, new Vector3(-0.1f + i * 0.1f, 0.38f, -0.18f), null, new Vector3(1f, 0.8f, 0.9f));
+		foreach (float sx in new[] { -1f, 1f })
+			Kit.Mi(_head, Kit.Sphere(0.06f), skin, new Vector3(sx * 0.27f, 0.19f, 0.02f), null, new Vector3(0.5f, 1f, 0.8f)); // ears
+		_eyes = Kit.Pivot(_head, new Vector3(0, 0.21f, 0));
+		var eyeWhite = Kit.Col(Colors.White, 0.2f);
+		var pupil = Kit.Col(new Color(0.12f, 0.25f, 0.45f), 0.15f);
+		foreach (float sx in new[] { -1f, 1f })
+		{
+			Kit.Mi(_eyes, Kit.Sphere(0.065f), eyeWhite, new Vector3(sx * 0.095f, 0, -0.215f), null, new Vector3(1f, 1.25f, 0.6f));
+			Kit.Mi(_eyes, Kit.Sphere(0.038f), pupil, new Vector3(sx * 0.092f, -0.005f, -0.25f), null, new Vector3(1f, 1.2f, 0.6f));
+			Kit.Mi(_eyes, Kit.Sphere(0.012f), Kit.Glow(Colors.White, 1.5f), new Vector3(sx * 0.092f + 0.015f, 0.02f, -0.27f));
+			Kit.Mi(_head, Kit.Box(new Vector3(0.09f, 0.022f, 0.02f)), hair, new Vector3(sx * 0.1f, 0.31f, -0.235f), new Vector3(0, 0, -sx * 0.18f));
+			Kit.Mi(_head, Kit.Sphere(0.04f), Kit.Col(new Color(1f, 0.55f, 0.55f), 0.8f), new Vector3(sx * 0.16f, 0.12f, -0.2f), null, new Vector3(1f, 0.6f, 0.4f));
+		}
+		Kit.Mi(_head, Kit.Sphere(0.035f), skin, new Vector3(0, 0.15f, -0.27f));
+		Kit.Mi(_head, Kit.Torus(0.035f, 0.05f), Kit.Col(new Color(0.55f, 0.15f, 0.15f)), new Vector3(0, 0.07f, -0.235f), new Vector3(Mathf.Pi / 2, 0, 0), new Vector3(1.3f, 1f, 0.5f));
+		var helmet = Kit.Mi(_head, Kit.Sphere(0.4f), Kit.Glass(new Color(0.6f, 0.9f, 1f, 0.16f)), new Vector3(0, 0.2f, 0));
+		helmet.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		Kit.Mi(_head, Kit.Torus(0.3f, 0.4f), white, new Vector3(0, -0.07f, 0), null, new Vector3(1f, 1.4f, 1f));
+		// side transmitter with a springy antenna
+		Kit.Mi(_head, Kit.Cyl(0.07f, 0.07f, 0.08f), suit, new Vector3(0.39f, 0.2f, 0), new Vector3(0, 0, Mathf.Pi / 2));
+		_antenna = Kit.Pivot(_head, new Vector3(0.4f, 0.24f, 0.02f));
+		Kit.Mi(_antenna, Kit.Cyl(0.012f, 0.016f, 0.4f), metal, new Vector3(0, 0.2f, 0));
+		Kit.Mi(_antenna, Kit.Sphere(0.045f), Kit.Glow(new Color(1f, 0.25f, 0.2f), 4f), new Vector3(0, 0.42f, 0));
+
+		// Arms with elbows, white gloves; the right hand holds the blaster.
+		_armL = Arm(_body, -1f, suit, white, out _foreL);
+		_armR = Arm(_body, 1f, suit, white, out _foreR);
+		var gun = Kit.Pivot(_foreR, new Vector3(0, -0.34f, -0.05f));
+		Kit.Mi(gun, Kit.Box(new Vector3(0.08f, 0.1f, 0.12f)), dark, new Vector3(0, 0.02f, 0.02f));
+		Kit.Mi(gun, Kit.Cyl(0.055f, 0.055f, 0.26f, 12), Kit.Col(new Color(0.1f, 0.7f, 0.65f), 0.3f, 0.4f), new Vector3(0, -0.12f, -0.02f));
+		Kit.Mi(gun, Kit.Torus(0.05f, 0.075f), metal, new Vector3(0, -0.2f, -0.02f));
+		Kit.Mi(gun, Kit.Sphere(0.045f), Kit.Glow(new Color(0.3f, 1f, 1f), 3f), new Vector3(0, -0.27f, -0.02f));
+
+		// Legs with knees and chunky boots.
+		_legL = Leg(_body, -1f, suit, suitDark, dark, white, out _shinL);
+		_legR = Leg(_body, 1f, suit, suitDark, dark, white, out _shinR);
 
 		// Pogo stick, shown only in pogo mode.
 		_pogoStick = Kit.Pivot(root);
@@ -533,19 +651,27 @@ public partial class Player : CharacterBody3D
 		_pogoStick.Visible = false;
 	}
 
-	static Node3D Limb(Node3D parent, Vector3 pos, Material mat, Material endMat, float r, float length)
+	static Node3D Arm(Node3D parent, float side, Material suit, Material glove, out Node3D fore)
 	{
-		var p = Kit.Pivot(parent, pos);
-		Kit.Mi(p, Kit.Cap(r, length), mat, new Vector3(0, -length * 0.5f + r * 0.5f, 0));
-		Kit.Mi(p, Kit.Sphere(r * 1.25f), endMat, new Vector3(0, -length, 0));
-		return p;
+		var shoulder = Kit.Pivot(parent, new Vector3(side * 0.37f, 1.37f, 0));
+		Kit.Mi(shoulder, Kit.Cap(0.085f, 0.3f), suit, new Vector3(0, -0.13f, 0));
+		fore = Kit.Pivot(shoulder, new Vector3(0, -0.27f, 0));
+		Kit.Mi(fore, Kit.Cap(0.08f, 0.26f), suit, new Vector3(0, -0.11f, 0));
+		Kit.Mi(fore, Kit.Cyl(0.1f, 0.09f, 0.08f), glove, new Vector3(0, -0.2f, 0));
+		Kit.Mi(fore, Kit.Sphere(0.095f), glove, new Vector3(0, -0.29f, 0), null, new Vector3(1f, 1.1f, 0.9f));
+		return shoulder;
 	}
 
-	static Node3D Leg(Node3D parent, Vector3 pos, Material mat, Material bootMat)
+	static Node3D Leg(Node3D parent, float side, Material suit, Material pad, Material sole, Material boot, out Node3D shin)
 	{
-		var p = Kit.Pivot(parent, pos);
-		Kit.Mi(p, Kit.Cap(0.11f, 0.6f), mat, new Vector3(0, -0.3f, 0));
-		Kit.Mi(p, Kit.Box(new Vector3(0.2f, 0.16f, 0.32f)), bootMat, new Vector3(0, -0.64f, -0.05f));
-		return p;
+		var hip = Kit.Pivot(parent, new Vector3(side * 0.15f, 0.8f, 0));
+		Kit.Mi(hip, Kit.Cap(0.12f, 0.4f), suit, new Vector3(0, -0.18f, 0));
+		shin = Kit.Pivot(hip, new Vector3(0, -0.38f, 0));
+		Kit.Mi(shin, Kit.Sphere(0.085f), pad, new Vector3(0, 0, -0.06f), null, new Vector3(1f, 1f, 0.7f));
+		Kit.Mi(shin, Kit.Cap(0.11f, 0.32f), suit, new Vector3(0, -0.15f, 0));
+		Kit.Mi(shin, Kit.Cyl(0.13f, 0.12f, 0.12f), boot, new Vector3(0, -0.27f, 0));
+		Kit.Mi(shin, Kit.Sphere(0.13f), boot, new Vector3(0, -0.36f, -0.06f), null, new Vector3(1f, 0.7f, 1.5f));
+		Kit.Mi(shin, Kit.Box(new Vector3(0.22f, 0.05f, 0.38f)), sole, new Vector3(0, -0.42f, -0.06f));
+		return hip;
 	}
 }

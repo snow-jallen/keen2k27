@@ -29,7 +29,13 @@ public partial class Sentry : CharacterBody3D, IEnemy
 	Quaternion _netQuat = Quaternion.Identity;
 	Node3D _model;
 	StandardMaterial3D _shellMat;
+	StandardMaterial3D _lensMat;
 	OmniLight3D _eyeLight;
+	readonly Node3D[] _rotors = new Node3D[2];
+	Node3D _flame;
+	Node3D _beacon;
+	CpuParticles3D _smoke;
+	float _charge;
 
 	public override void _Ready()
 	{
@@ -56,6 +62,7 @@ public partial class Sentry : CharacterBody3D, IEnemy
 		_t += delta;
 		_flash = Mathf.Max(_flash - delta, 0f);
 		_shellMat.EmissionEnergyMultiplier = _flash * 12f;
+		AnimateParts(delta);
 		if (Dead)
 		{
 			DeadProcess(delta);
@@ -94,14 +101,17 @@ public partial class Sentry : CharacterBody3D, IEnemy
 			if (aim.DistanceTo(GlobalPosition) > 0.1f)
 				_model.LookAt(aim, Vector3.Up);
 			_shootCd -= delta;
+			_charge = 1f - Mathf.Clamp(_shootCd / 0.6f, 0f, 1f);
 			if (_shootCd <= 0f)
 			{
 				_shootCd = 1.7f;
+				_charge = 0f;
 				Shoot(target, aim);
 			}
 		}
 		else
 		{
+			_charge = 0f;
 			_shootCd = Mathf.Max(_shootCd, 0.8f);
 			if (new Vector2(v.X, v.Z).Length() > 0.1f)
 			{
@@ -160,11 +170,15 @@ public partial class Sentry : CharacterBody3D, IEnemy
 		_flash = 0.2f;
 		Sfx.I.Play("clank", Volume());
 		Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.8f, 0.3f), 10, 5f);
+		_smoke.Emitting = true;
+		_smoke.Amount = Mathf.Max(_smoke.Amount, 12 * (MaxHp - Mathf.Max(Hp, 0)));
 		if (Hp > 0 || Dead)
 			return;
 		Dead = true;
 		CollisionLayer = 0;
 		_eyeLight.Visible = false;
+		_lensMat.EmissionEnergyMultiplier = 0f;
+		_flame.Visible = false;
 		Velocity = new Vector3(0, 2.5f, 0);
 		Sfx.I.Play("explode", Volume());
 		Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.5f, 0.1f), 40, 9f, 0.1f, 0.9f);
@@ -216,6 +230,24 @@ public partial class Sentry : CharacterBody3D, IEnemy
 		}
 	}
 
+	void AnimateParts(float delta)
+	{
+		if (Dead)
+		{
+			foreach (var r in _rotors)
+				r.RotateY(delta * 4f);
+			return;
+		}
+		foreach (var r in _rotors)
+			r.RotateY(delta * 38f);
+		_flame.Scale = new Vector3(1f, (float)GD.RandRange(0.75, 1.15), 1f);
+		_beacon.Visible = Mathf.PosMod(_t, 1.2f) < 0.15f;
+		// The lens brightens as it charges a shot (the host knows; puppets just pulse).
+		float glow = _host ? _charge : 0.2f + Mathf.Sin(_t * 3f) * 0.1f;
+		_lensMat.EmissionEnergyMultiplier = 3f + glow * 9f;
+		_eyeLight.LightEnergy = 1.2f + glow * 3f;
+	}
+
 	void BuildModel()
 	{
 		_model = Kit.Pivot(this);
@@ -228,19 +260,87 @@ public partial class Sentry : CharacterBody3D, IEnemy
 			Emission = Colors.White,
 			EmissionEnergyMultiplier = 0f,
 		};
+		_lensMat = new StandardMaterial3D
+		{
+			AlbedoColor = new Color(1f, 0.2f, 0.12f),
+			EmissionEnabled = true,
+			Emission = new Color(1f, 0.15f, 0.08f),
+			EmissionEnergyMultiplier = 3f,
+			Roughness = 0.05f,
+		};
 		var dark = Kit.Col(new Color(0.12f, 0.12f, 0.15f), 0.4f, 0.6f);
 		var metal = Kit.Col(new Color(0.7f, 0.72f, 0.78f), 0.25f, 0.9f);
-		Kit.Mi(_model, Kit.Sphere(0.6f), _shellMat);
-		Kit.Mi(_model, Kit.Torus(0.56f, 0.7f), Kit.Col(new Color(0.95f, 0.7f, 0.1f), 0.4f, 0.5f));
-		Kit.Mi(_model, Kit.Torus(0.14f, 0.26f), dark, new Vector3(0, 0.05f, -0.55f), new Vector3(Mathf.Pi / 2, 0, 0));
-		Kit.Mi(_model, Kit.Sphere(0.17f), Kit.Glow(new Color(1f, 0.15f, 0.1f), 5f), new Vector3(0, 0.05f, -0.52f));
+		var hazard = Kit.Col(new Color(0.95f, 0.7f, 0.1f), 0.4f, 0.5f);
+
+		// Armoured ball with panel seams and a hazard-striped equator.
+		Kit.Mi(_model, Kit.Sphere(0.6f, -1f, 32), _shellMat);
+		Kit.Mi(_model, Kit.Torus(0.56f, 0.7f), hazard);
+		for (int i = 0; i < 8; i++)
+		{
+			float a = i * Mathf.Tau / 8f;
+			Kit.Mi(_model, Kit.Box(new Vector3(0.1f, 0.15f, 0.04f)), dark, new Vector3(Mathf.Sin(a) * 0.7f, 0, Mathf.Cos(a) * 0.7f), new Vector3(0, a, 0));
+		}
+		Kit.Mi(_model, Kit.Torus(0.595f, 0.615f), dark, null, new Vector3(0, 0, Mathf.Pi / 2));
+		Kit.Mi(_model, Kit.Cyl(0.25f, 0.42f, 0.18f, 24), dark, new Vector3(0, 0.52f, 0));
+
+		// Big eye: socket, iris ring, glowing lens, angry armoured brow.
+		Kit.Mi(_model, Kit.Cyl(0.3f, 0.3f, 0.16f, 24), dark, new Vector3(0, 0.05f, -0.52f), new Vector3(Mathf.Pi / 2, 0, 0));
+		Kit.Mi(_model, Kit.Torus(0.17f, 0.24f), metal, new Vector3(0, 0.05f, -0.6f), new Vector3(Mathf.Pi / 2, 0, 0));
+		Kit.Mi(_model, Kit.Sphere(0.18f), _lensMat, new Vector3(0, 0.05f, -0.58f));
+		Kit.Mi(_model, Kit.Sphere(0.07f), Kit.Col(new Color(0.05f, 0.02f, 0.02f), 0.1f), new Vector3(0, 0.05f, -0.73f), null, new Vector3(1f, 1f, 0.4f));
+		Kit.Mi(_model, Kit.Box(new Vector3(0.7f, 0.12f, 0.3f)), _shellMat, new Vector3(0, 0.34f, -0.48f), new Vector3(0.45f, 0, 0));
+		// twin barrels under the eye
 		foreach (float side in new[] { -1f, 1f })
-			Kit.Mi(_model, Kit.Box(new Vector3(0.08f, 0.55f, 0.7f)), dark, new Vector3(side * 0.72f, 0, 0.1f), new Vector3(0, 0, side * 0.35f));
-		Kit.Mi(_model, Kit.Cyl(0.02f, 0.02f, 0.4f), metal, new Vector3(0, 0.75f, 0.1f));
-		Kit.Mi(_model, Kit.Sphere(0.05f), Kit.Glow(new Color(1f, 0.2f, 0.2f), 4f), new Vector3(0, 0.97f, 0.1f));
+		{
+			Kit.Mi(_model, Kit.Cyl(0.05f, 0.05f, 0.45f, 12), dark, new Vector3(side * 0.16f, -0.32f, -0.5f), new Vector3(Mathf.Pi / 2, 0, 0));
+			Kit.Mi(_model, Kit.Torus(0.035f, 0.06f), Kit.Glow(new Color(1f, 0.4f, 0.1f), 2f), new Vector3(side * 0.16f, -0.32f, -0.73f), new Vector3(Mathf.Pi / 2, 0, 0));
+		}
+
+		// Side rotor pods with spinning blades.
+		for (int i = 0; i < 2; i++)
+		{
+			float side = i == 0 ? -1f : 1f;
+			var arm = Kit.Pivot(_model, new Vector3(side * 0.6f, 0.15f, 0.1f));
+			Kit.Mi(arm, Kit.Box(new Vector3(0.36f, 0.08f, 0.14f)), dark, new Vector3(side * 0.15f, 0, 0));
+			var pod = Kit.Pivot(arm, new Vector3(side * 0.42f, 0.05f, 0));
+			Kit.Mi(pod, Kit.Torus(0.3f, 0.36f), hazard);
+			Kit.Mi(pod, Kit.Cyl(0.06f, 0.06f, 0.14f), metal);
+			_rotors[i] = Kit.Pivot(pod, new Vector3(0, 0.05f, 0));
+			for (int b = 0; b < 3; b++)
+				Kit.Mi(_rotors[i], Kit.Box(new Vector3(0.55f, 0.015f, 0.07f)), Kit.Col(new Color(0.25f, 0.27f, 0.3f), 0.4f, 0.7f), null, new Vector3(0.12f, b * Mathf.Tau / 3f, 0));
+		}
+
+		// Antenna with a blinking beacon.
+		Kit.Mi(_model, Kit.Cyl(0.02f, 0.02f, 0.4f), metal, new Vector3(0.15f, 0.8f, 0.15f));
+		Kit.Mi(_model, Kit.Sphere(0.04f), metal, new Vector3(0.15f, 1.0f, 0.15f));
+		_beacon = Kit.Mi(_model, Kit.Sphere(0.06f), Kit.Glow(new Color(1f, 0.2f, 0.2f), 6f), new Vector3(0.15f, 1.02f, 0.15f));
 		_eyeLight = Kit.Light(_model, new Color(1f, 0.2f, 0.1f), 4f, 1.5f, new Vector3(0, 0, -0.9f));
+
+		// Thruster underneath.
 		Kit.Mi(this, Kit.Cyl(0.18f, 0.26f, 0.22f), dark, new Vector3(0, -0.65f, 0));
-		var flame = Kit.Mi(this, Kit.Cyl(0.18f, 0f, 0.55f), Kit.Glow(new Color(1f, 0.55f, 0.1f), 4f), new Vector3(0, -1f, 0));
+		_flame = Kit.Pivot(this, new Vector3(0, -0.75f, 0));
+		var flame = Kit.Mi(_flame, Kit.Cyl(0.18f, 0f, 0.55f), Kit.Glow(new Color(1f, 0.55f, 0.1f), 4f), new Vector3(0, -0.27f, 0));
 		flame.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		Kit.Halo(_flame, new Color(1f, 0.55f, 0.2f, 0.6f), 1.1f, new Vector3(0, -0.2f, 0));
+
+		// Smoke once it has been hit.
+		_smoke = new CpuParticles3D
+		{
+			Mesh = Kit.Sphere(0.12f, -1f, 8),
+			MaterialOverride = Kit.Col(new Color(0.18f, 0.17f, 0.17f), 1f),
+			Amount = 12,
+			Lifetime = 1.4f,
+			Direction = Vector3.Up,
+			Spread = 20f,
+			InitialVelocityMin = 0.8f,
+			InitialVelocityMax = 1.6f,
+			Gravity = new Vector3(0, 0.5f, 0),
+			ScaleAmountMin = 0.8f,
+			ScaleAmountMax = 2.2f,
+			LocalCoords = false,
+			Emitting = false,
+			Position = new Vector3(0.2f, 0.4f, 0.2f),
+		};
+		AddChild(_smoke);
 	}
 }
