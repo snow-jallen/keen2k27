@@ -140,6 +140,8 @@ public partial class Pickup : Area3D
 	void BuildCandy()
 	{
 		var v = _visual;
+		// Sparkle halo like the floating treats in the gameplay concept.
+		Kit.Halo(this, new Color(1f, 0.85f, 0.45f, 0.55f), 1.5f);
 		switch (Tier)
 		{
 			case 0:
@@ -149,9 +151,10 @@ public partial class Pickup : Area3D
 				Kit.Mi(v, Kit.Sphere(0.1f), Kit.Col(c, 0.2f), new Vector3(0, 0.15f, 0));
 				break;
 			}
-			case 1:
-				Kit.Mi(v, Kit.Cyl(0.16f, 0.16f, 0.42f), Kit.Col(new Color(0.9f, 0.12f, 0.12f), 0.3f, 0.4f));
-				Kit.Mi(v, Kit.Cyl(0.165f, 0.165f, 0.1f), Kit.Col(new Color(0.95f, 0.95f, 0.95f), 0.3f));
+			case 1: // soda can
+				Kit.Mi(v, Kit.Cyl(0.16f, 0.16f, 0.42f), Kit.Col(new Color(0.9f, 0.12f, 0.12f), 0.25f, 0.5f));
+				Kit.Mi(v, Kit.Cyl(0.165f, 0.165f, 0.1f), Kit.Col(new Color(1f, 0.82f, 0.15f), 0.3f, 0.3f));
+				Kit.Mi(v, Kit.Box(new Vector3(0.05f, 0.24f, 0.04f)), Kit.Col(new Color(1f, 0.85f, 0.2f), 0.3f), new Vector3(0, 0.02f, -0.16f), new Vector3(0, 0, 0.5f));
 				foreach (float y in new[] { -0.21f, 0.21f })
 					Kit.Mi(v, Kit.Cyl(0.14f, 0.14f, 0.03f), Kit.Col(new Color(0.75f, 0.77f, 0.8f), 0.2f, 0.9f), new Vector3(0, y, 0));
 				break;
@@ -164,11 +167,16 @@ public partial class Pickup : Area3D
 				Kit.Mi(v, Kit.Cyl(0.025f, 0.025f, 0.5f), Kit.Col(new Color(0.95f, 0.95f, 0.9f)), new Vector3(0, -0.3f, 0));
 				break;
 			}
-			case 3:
+			case 3: // chocolate bar, half unwrapped
 			{
-				var d = Kit.Pivot(v, null, new Vector3(-1f, 0, 0));
-				Kit.Mi(d, Kit.Torus(0.12f, 0.32f), Kit.Col(new Color(0.8f, 0.5f, 0.2f), 0.7f));
-				Kit.Mi(d, Kit.Torus(0.13f, 0.31f), Kit.Col(new Color(1f, 0.45f, 0.75f), 0.3f), new Vector3(0, 0.04f, 0), null, new Vector3(1, 0.7f, 1));
+				var bar = Kit.Pivot(v, null, new Vector3(0, 0, 0.35f));
+				var choc = Kit.Col(new Color(0.36f, 0.2f, 0.1f), 0.45f);
+				Kit.Mi(bar, Kit.Box(new Vector3(0.42f, 0.62f, 0.08f)), choc);
+				for (int x = 0; x < 2; x++)
+					for (int y = 0; y < 2; y++)
+						Kit.Mi(bar, Kit.Box(new Vector3(0.17f, 0.12f, 0.04f)), choc, new Vector3(-0.1f + x * 0.2f, 0.2f - y * 0.16f, -0.05f));
+				Kit.Mi(bar, Kit.Box(new Vector3(0.46f, 0.34f, 0.11f)), Kit.Col(new Color(0.55f, 0.2f, 0.85f), 0.35f, 0.2f), new Vector3(0, -0.16f, 0));
+				Kit.Mi(bar, Kit.Box(new Vector3(0.47f, 0.04f, 0.12f)), Kit.Col(new Color(0.85f, 0.85f, 0.9f), 0.15f, 1f), new Vector3(0, 0.02f, 0));
 				break;
 			}
 			default:
@@ -204,6 +212,13 @@ public partial class Pickup : Area3D
 		Kit.Mi(_visual, Kit.Box(new Vector3(0.6f, 0.4f, 0.05f)), Kit.Glow(c, 1.3f));
 		Kit.Mi(_visual, Kit.Box(new Vector3(0.56f, 0.07f, 0.06f)), Kit.Col(new Color(0.1f, 0.1f, 0.1f)), new Vector3(0, 0.1f, 0));
 		Kit.Mi(_visual, Kit.Box(new Vector3(0.12f, 0.1f, 0.07f)), Kit.Col(new Color(1f, 0.85f, 0.3f), 0.2f, 1f), new Vector3(-0.16f, -0.06f, 0));
+		Kit.Halo(_visual, new Color(c, 0.6f), 1.6f);
+		// The card hovers over a little hologram pad, as in the gameplay concept.
+		var pad = Kit.Pivot(this, new Vector3(0, -0.85f, 0));
+		Kit.Mi(pad, Kit.Cyl(0.5f, 0.58f, 0.14f, 24), Kit.Col(new Color(0.3f, 0.32f, 0.36f), 0.4f, 0.85f));
+		Kit.Mi(pad, Kit.Torus(0.32f, 0.44f), Kit.Glow(c, 3f), new Vector3(0, 0.08f, 0));
+		var cone = Kit.Mi(pad, Kit.Cyl(0.45f, 0.3f, 0.9f, 24), Kit.Beam(c), new Vector3(0, 0.5f, 0));
+		cone.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		Kit.Light(this, c, 5f, 2f, new Vector3(0, 0.3f, 0));
 		AddBeacon(c, 6f);
 	}
@@ -244,6 +259,7 @@ public partial class Pickup : Area3D
 				Kit.Mi(v, Kit.Cyl(0.05f, 0.05f, 0.15f), dark, new Vector3(0, 0.4f, 0));
 				break;
 		}
+		Kit.Halo(_visual, new Color(c, 0.6f), 2.2f);
 		Kit.Light(this, c, 6f, 2.5f, new Vector3(0, 0.4f, 0));
 		AddBeacon(c, 14f);
 	}

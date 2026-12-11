@@ -33,4 +33,12 @@ through Windows Firewall on the host.
 - `scripts/Player.cs`, `Glorb.cs`, `Sentry.cs`, `Projectile.cs` - characters and combat
 - `scripts/Pickup.cs`, `Door.cs`, `Rocket.cs`, `MovingPlatform.cs`, `Props.cs` - level objects
 - `scripts/GameState.cs`, `Net.cs`, `Sfx.cs` - autoloads (team state, LAN, synthesized sounds)
-- `scripts/Hud.cs`, `CameraRig.cs`, `Kit.cs` - HUD, camera, mesh/material helpers
+- `scripts/Hud.cs`, `CameraRig.cs`, `Kit.cs` - HUD and radar, camera, mesh/material helpers
+
+## Art
+
+The textures in `assets/textures` (rock, cliff, mesa, ground, acid, rust, the metal
+deck and the sky with its moons) are cut from the concept images.
+`tools/make_assets.py` rebuilds them:
+`py -I tools/make_assets.py <folder with the source jpegs> assets` (needs Pillow and
+numpy). The source images are expected as `gameplay.jpeg` and `rocket_scene.jpeg`.

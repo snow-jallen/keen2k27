@@ -4,28 +4,37 @@ using Godot;
 namespace PogoPatrol;
 
 /// <summary>
-/// In-game heads-up display: lives, score, keycards, blaster charge, pogo state,
-/// ship parts and centre-screen messages.
+/// In-game heads-up display, laid out like the gameplay concept: lives and score
+/// tabs with keycards top-left, blaster charge and pogo boost top-right, the
+/// ship-part objective and a radar bottom-right, and centre-screen messages.
 /// </summary>
 public partial class Hud : CanvasLayer
 {
 	public Player Player;
 
+	public static readonly Color Frame = new(0.35f, 0.8f, 1f, 0.9f);
+	static readonly Color PanelBg = new(0.04f, 0.09f, 0.18f, 0.78f);
+	static readonly Color Cyan = new(0.45f, 0.9f, 1f);
+
 	SystemFont _font;
 	Label _lives;
 	Label _score;
+	ColorRect _badge;
+	Label _badgeLabel;
+	readonly Dictionary<string, Label> _keys = new();
 	Label _ammo;
 	readonly List<ColorRect> _ammoCells = new();
-	readonly Dictionary<string, ColorRect> _keys = new();
+	Label _pogoLabel;
+	ColorRect _pogoFill;
+	TextureRect _pogoIcon;
 	Label _parts;
 	Label _partsList;
-	TextureRect _pogoIcon;
-	Label _pogoLabel;
 	Label _online;
 	Label _msg;
 	float _msgT;
 	Label _help;
 	float _helpT;
+	float _boost;
 
 	public override void _Ready()
 	{
@@ -35,66 +44,112 @@ public partial class Hud : CanvasLayer
 		root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
 		AddChild(root);
 
-		// Top-left: lives, score, keycards.
-		var tl = MakePanel();
-		Anchor(tl, false, false);
+		// Top-left: player badge, lives and score tabs, keycards.
+		var tl = new VBoxContainer { Position = new Vector2(22, 18) };
+		tl.AddThemeConstantOverride("separation", 6);
 		root.AddChild(tl);
-		var tlv = new VBoxContainer();
-		tl.AddChild(tlv);
+		var top = new HBoxContainer();
+		top.AddThemeConstantOverride("separation", 8);
+		tl.AddChild(top);
+		var badge = MakePanel(new Vector2(104, 104), 0f);
+		_badge = new ColorRect { CustomMinimumSize = new Vector2(76, 76), MouseFilter = Control.MouseFilterEnum.Ignore };
+		badge.AddChild(_badge);
+		_badgeLabel = MakeLabel("P1", 40);
+		_badgeLabel.HorizontalAlignment = HorizontalAlignment.Center;
+		_badgeLabel.VerticalAlignment = VerticalAlignment.Center;
+		_badge.AddChild(_badgeLabel);
+		_badgeLabel.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+		top.AddChild(badge);
+		var tabs = new VBoxContainer();
+		tabs.AddThemeConstantOverride("separation", 6);
+		top.AddChild(tabs);
+		var livesTab = MakePanel(new Vector2(200, 0));
 		_lives = MakeLabel("LIVES x 3", 30);
-		_score = MakeLabel("SCORE 0", 30, new Color(1f, 0.95f, 0.6f));
-		tlv.AddChild(_lives);
-		tlv.AddChild(_score);
+		livesTab.AddChild(_lives);
+		tabs.AddChild(livesTab);
+		var scoreTab = MakePanel(new Vector2(290, 0));
+		_score = MakeLabel("SCORE: 0", 30);
+		scoreTab.AddChild(_score);
+		var scoreRow = new HBoxContainer();
+		scoreRow.AddChild(new Control { CustomMinimumSize = new Vector2(26, 0) });
+		scoreRow.AddChild(scoreTab);
+		tabs.AddChild(scoreRow);
+		tl.AddChild(MakeLabel("KEYCARDS:", 26));
 		var kh = new HBoxContainer();
-		kh.AddThemeConstantOverride("separation", 8);
-		kh.AddChild(MakeLabel("KEYCARDS", 20, new Color(0.8f, 0.9f, 1f)));
-		foreach (var c in new[] { "red", "yellow", "green" })
+		kh.AddThemeConstantOverride("separation", 0);
+		string[] colors = { "red", "yellow", "green" };
+		for (int i = 0; i < colors.Length; i++)
 		{
-			var r = new ColorRect { CustomMinimumSize = new Vector2(34, 22), Color = Pickup.KeyColors[c] };
-			kh.AddChild(r);
-			_keys[c] = r;
+			var l = MakeLabel(colors[i].ToUpper() + (i < colors.Length - 1 ? ", " : ""), 24, Pickup.KeyColors[colors[i]].Lightened(0.15f));
+			kh.AddChild(l);
+			_keys[colors[i]] = l;
 		}
-		tlv.AddChild(kh);
+		tl.AddChild(kh);
 
-		// Top-right: blaster and pogo.
-		var tr = MakePanel();
-		Anchor(tr, true, false);
+		// Top-right: blaster charge and pogo boost.
+		var tr = new VBoxContainer();
+		tr.AddThemeConstantOverride("separation", 6);
+		tr.SetAnchorsPreset(Control.LayoutPreset.TopRight);
+		tr.GrowHorizontal = Control.GrowDirection.Begin;
+		tr.OffsetRight = -24;
+		tr.OffsetTop = 18;
 		root.AddChild(tr);
-		var trv = new VBoxContainer();
-		tr.AddChild(trv);
-		var gh = new HBoxContainer();
+		var gh = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
 		gh.AddThemeConstantOverride("separation", 10);
-		gh.AddChild(Icon("res://assets/ui/raygun.png", new Vector2(84, 52)));
-		_ammo = MakeLabel("BLASTER 05", 28);
+		gh.AddChild(Icon("res://assets/ui/raygun.png", new Vector2(84, 48)));
+		_ammo = MakeLabel("BLASTER: 05/10", 32);
 		gh.AddChild(_ammo);
-		trv.AddChild(gh);
+		tr.AddChild(gh);
+		var cellsPanel = MakePanel(new Vector2(330, 0));
 		var cells = new HBoxContainer();
 		cells.AddThemeConstantOverride("separation", 4);
 		for (int i = 0; i < 10; i++)
 		{
-			var r = new ColorRect { CustomMinimumSize = new Vector2(20, 10) };
+			var r = new ColorRect { CustomMinimumSize = new Vector2(26, 16), MouseFilter = Control.MouseFilterEnum.Ignore };
 			cells.AddChild(r);
 			_ammoCells.Add(r);
 		}
-		trv.AddChild(cells);
-		var ph = new HBoxContainer();
+		cellsPanel.AddChild(cells);
+		tr.AddChild(cellsPanel);
+		tr.AddChild(new Control { CustomMinimumSize = new Vector2(0, 8) });
+		var ph = new HBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
 		ph.AddThemeConstantOverride("separation", 10);
-		_pogoIcon = Icon("res://assets/ui/pogo.png", new Vector2(36, 52));
+		_pogoIcon = Icon("res://assets/ui/pogo.png", new Vector2(30, 44));
 		ph.AddChild(_pogoIcon);
-		_pogoLabel = MakeLabel("POGO  [SHIFT]", 22);
+		_pogoLabel = MakeLabel("POGO BOOST", 30);
 		ph.AddChild(_pogoLabel);
-		trv.AddChild(ph);
+		tr.AddChild(ph);
+		var boostPanel = MakePanel(new Vector2(330, 0));
+		var boostTrack = new ColorRect { CustomMinimumSize = new Vector2(298, 14), Color = new Color(0.1f, 0.14f, 0.22f), MouseFilter = Control.MouseFilterEnum.Ignore };
+		_pogoFill = new ColorRect { Color = new Color(1f, 0.55f, 0.15f), MouseFilter = Control.MouseFilterEnum.Ignore };
+		_pogoFill.SetAnchorsPreset(Control.LayoutPreset.LeftWide);
+		boostTrack.AddChild(_pogoFill);
+		boostPanel.AddChild(boostTrack);
+		tr.AddChild(boostPanel);
 
-		// Bottom-right: ship parts.
-		var br = MakePanel();
-		Anchor(br, true, true);
-		root.AddChild(br);
-		var brv = new VBoxContainer();
-		br.AddChild(brv);
-		_parts = MakeLabel("SHIP PARTS 0/4", 28, new Color(0.6f, 1f, 0.7f));
-		_partsList = MakeLabel("", 16, new Color(0.85f, 0.9f, 1f));
-		brv.AddChild(_parts);
-		brv.AddChild(_partsList);
+		// Bottom-right: radar with the objective bar beside it.
+		var radar = new Radar { HudRef = this, CustomMinimumSize = new Vector2(230, 230), Size = new Vector2(230, 230) };
+		radar.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
+		radar.OffsetLeft = -254;
+		radar.OffsetTop = -254;
+		radar.OffsetRight = -24;
+		radar.OffsetBottom = -24;
+		root.AddChild(radar);
+		var obj = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+		obj.AddThemeConstantOverride("separation", 4);
+		obj.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
+		obj.GrowHorizontal = Control.GrowDirection.Begin;
+		obj.GrowVertical = Control.GrowDirection.Begin;
+		obj.OffsetRight = -262;
+		obj.OffsetBottom = -34;
+		root.AddChild(obj);
+		_partsList = MakeLabel("", 17, new Color(0.85f, 0.9f, 1f));
+		_partsList.HorizontalAlignment = HorizontalAlignment.Right;
+		obj.AddChild(_partsList);
+		var objPanel = MakePanel(new Vector2(0, 0));
+		_parts = MakeLabel("RECOVER SHIP PARTS: 0/4", 26);
+		objPanel.AddChild(_parts);
+		obj.AddChild(objPanel);
 
 		// Top-centre: online status.
 		_online = MakeLabel("", 20, new Color(0.6f, 0.9f, 1f));
@@ -125,6 +180,12 @@ public partial class Hud : CanvasLayer
 		GameState.I.Changed += Refresh;
 		GameState.I.Message += ShowMessage;
 		Refresh();
+	}
+
+	public override void _ExitTree()
+	{
+		GameState.I.Changed -= Refresh;
+		GameState.I.Message -= ShowMessage;
 	}
 
 	public void StartRound()
@@ -160,33 +221,29 @@ public partial class Hud : CanvasLayer
 		ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
 		StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
 		CustomMinimumSize = size,
+		MouseFilter = Control.MouseFilterEnum.Ignore,
 	};
 
-	static PanelContainer MakePanel()
+	/// <summary>Slanted dark-blue tab with a cyan edge, as in the concept HUD.</summary>
+	static PanelContainer MakePanel(Vector2 minSize, float skew = -0.25f)
 	{
-		var p = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+		var p = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore, CustomMinimumSize = minSize };
 		var sb = new StyleBoxFlat
 		{
-			BgColor = new Color(0.05f, 0.08f, 0.16f, 0.72f),
-			BorderColor = new Color(0.3f, 0.8f, 1f, 0.8f),
-			Skew = new Vector2(-0.08f, 0),
+			BgColor = PanelBg,
+			BorderColor = Frame,
+			Skew = new Vector2(skew, 0),
+			ShadowColor = new Color(0, 0, 0, 0.35f),
+			ShadowSize = 6,
 		};
-		sb.SetBorderWidthAll(2);
-		sb.SetCornerRadiusAll(10);
-		sb.SetContentMarginAll(14);
+		sb.SetBorderWidthAll(3);
+		sb.SetCornerRadiusAll(4);
+		sb.ContentMarginLeft = 18;
+		sb.ContentMarginRight = 18;
+		sb.ContentMarginTop = 6;
+		sb.ContentMarginBottom = 6;
 		p.AddThemeStyleboxOverride("panel", sb);
 		return p;
-	}
-
-	static void Anchor(Control c, bool right, bool bottom)
-	{
-		const float m = 20f;
-		c.AnchorLeft = c.AnchorRight = right ? 1f : 0f;
-		c.AnchorTop = c.AnchorBottom = bottom ? 1f : 0f;
-		c.GrowHorizontal = right ? Control.GrowDirection.Begin : Control.GrowDirection.End;
-		c.GrowVertical = bottom ? Control.GrowDirection.Begin : Control.GrowDirection.End;
-		c.OffsetLeft = c.OffsetRight = right ? -m : m;
-		c.OffsetTop = c.OffsetBottom = bottom ? -m : m;
 	}
 
 	public void Refresh()
@@ -195,17 +252,18 @@ public partial class Hud : CanvasLayer
 			return;
 		var gs = GameState.I;
 		_lives.Text = $"LIVES x {Mathf.Max(gs.Lives, 0)}";
-		_score.Text = $"SCORE {gs.Score:N0}";
-		_ammo.Text = $"BLASTER {gs.Ammo:00}";
+		_score.Text = $"SCORE: {gs.Score:N0}";
+		_ammo.Text = $"BLASTER: {gs.Ammo:00}/10";
 		for (int i = 0; i < _ammoCells.Count; i++)
-			_ammoCells[i].Color = i < gs.Ammo ? new Color(0.3f, 0.9f, 1f) : new Color(0.15f, 0.2f, 0.3f, 0.8f);
-		foreach (var (c, r) in _keys)
-			r.Modulate = gs.Keys.Contains(c) ? Colors.White : new Color(1, 1, 1, 0.15f);
-		_parts.Text = $"SHIP PARTS {gs.Parts}/4";
+			_ammoCells[i].Color = i < gs.Ammo ? Cyan.Lerp(new Color(0.2f, 0.6f, 1f), i / 10f) : new Color(0.12f, 0.17f, 0.26f, 0.9f);
+		foreach (var (c, l) in _keys)
+			l.Modulate = gs.Keys.Contains(c) ? Colors.White : new Color(1, 1, 1, 0.4f);
+		_parts.Text = $"RECOVER SHIP PARTS: {gs.Parts}/4";
 		var lines = new List<string>();
 		for (int i = 0; i < GameState.PartNames.Length; i++)
-			lines.Add((gs.PartsFound[i] ? "[x] " : "[ ] ") + GameState.PartNames[i]);
-		_partsList.Text = string.Join("\n", lines);
+			if (!gs.PartsFound[i])
+				lines.Add(GameState.PartNames[i]);
+		_partsList.Text = lines.Count > 0 ? "missing: " + string.Join(" · ", lines) : "all parts found - get to the ship!";
 	}
 
 	public void ShowMessage(string text)
@@ -221,10 +279,22 @@ public partial class Hud : CanvasLayer
 		_msg.Modulate = new Color(1, 1, 1, Mathf.Clamp(_msgT, 0f, 1f));
 		_helpT -= delta;
 		_help.Modulate = new Color(1, 1, 1, Mathf.Clamp(_helpT / 2f, 0f, 1f));
-		bool pogo = Player != null && IsInstanceValid(Player) && Player.Pogo;
-		_pogoIcon.Modulate = pogo ? Colors.White : new Color(1, 1, 1, 0.3f);
-		_pogoLabel.Modulate = pogo ? new Color(1f, 0.9f, 0.3f) : new Color(1, 1, 1, 0.5f);
-		_pogoLabel.Text = pogo ? "POGO ON" : "POGO  [SHIFT]";
+		bool havePlayer = Player != null && IsInstanceValid(Player);
+		bool pogo = havePlayer && Player.Pogo;
+		if (havePlayer)
+		{
+			var suit = Player.SuitColors[Player.ColorIndex % Player.SuitColors.Length];
+			_badge.Color = suit.Darkened(0.15f);
+			_badgeLabel.Text = $"P{Player.ColorIndex + 1}";
+		}
+		// The boost bar shows pogo mode, and fills right up while SPACE is held for a super bounce.
+		float target = !pogo ? 0f : Input.IsActionPressed("jump") ? 1f : 0.35f;
+		_boost = Mathf.MoveToward(_boost, target, delta * 2.5f);
+		_pogoFill.AnchorRight = _boost;
+		_pogoFill.Color = _boost > 0.9f ? new Color(1f, 0.85f, 0.3f) : new Color(1f, 0.55f, 0.15f);
+		_pogoIcon.Modulate = pogo ? Colors.White : new Color(1, 1, 1, 0.35f);
+		_pogoLabel.Text = pogo ? (_boost > 0.9f ? "SUPER BOUNCE!" : "POGO BOOST") : "POGO  [SHIFT]";
+		_pogoLabel.Modulate = pogo ? Colors.White : new Color(1, 1, 1, 0.6f);
 		if (Net.I.IsOnline())
 		{
 			int n = Net.I.AllIds().Count;
@@ -234,5 +304,85 @@ public partial class Hud : CanvasLayer
 		{
 			_online.Text = "";
 		}
+	}
+
+}
+
+/// <summary>Round radar like the concept HUD: enemies, keycards, ship parts and teammates.</summary>
+public partial class Radar : Control
+{
+	public Hud HudRef;
+	const float Range = 45f;
+	float _sweep;
+
+	public Radar() => MouseFilter = MouseFilterEnum.Ignore;
+
+	public override void _Process(double delta)
+	{
+		_sweep = Mathf.PosMod(_sweep + (float)delta * 1.8f, Mathf.Tau);
+		QueueRedraw();
+	}
+
+	public override void _Draw()
+	{
+		var c = Size * 0.5f;
+		float R = Mathf.Min(Size.X, Size.Y) * 0.5f - 4f;
+		DrawCircle(c, R + 3f, new Color(0, 0, 0, 0.35f));
+		DrawCircle(c, R, new Color(0.03f, 0.1f, 0.18f, 0.82f));
+		for (int i = 1; i <= 3; i++)
+			DrawArc(c, R * i / 3f, 0, Mathf.Tau, 48, new Color(0.3f, 0.75f, 1f, 0.35f), 1.5f, true);
+		DrawLine(c - new Vector2(R, 0), c + new Vector2(R, 0), new Color(0.3f, 0.75f, 1f, 0.25f), 1.5f);
+		DrawLine(c - new Vector2(0, R), c + new Vector2(0, R), new Color(0.3f, 0.75f, 1f, 0.25f), 1.5f);
+		for (int i = 0; i < 14; i++)
+		{
+			float a = _sweep - i * 0.05f;
+			DrawLine(c, c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * R, new Color(0.35f, 0.9f, 1f, 0.22f * (1f - i / 14f)), 3f, true);
+		}
+		DrawArc(c, R, 0, Mathf.Tau, 64, Hud.Frame, 3f, true);
+
+		var player = HudRef.Player;
+		var cam = GetViewport().GetCamera3D();
+		if (player != null && IsInstanceValid(player) && player.Level != null && cam != null)
+		{
+			var fwd = -cam.GlobalBasis.Z;
+			fwd.Y = 0f;
+			fwd = fwd.LengthSquared() > 0.001f ? fwd.Normalized() : Vector3.Forward;
+			var right = new Vector3(-fwd.Z, 0, fwd.X);
+			var origin = player.GlobalPosition;
+			Vector2? Map(Vector3 p)
+			{
+				var d = p - origin;
+				var v = new Vector2(d.Dot(right), -d.Dot(fwd)) / Range * R;
+				return v.Length() > R - 6f ? null : c + v;
+			}
+			var level = player.Level;
+			foreach (var p in level.Pickups)
+			{
+				if (p.Taken || p.PickupKind is not (Pickup.Kind.Key or Pickup.Kind.Part))
+					continue;
+				if (Map(p.GlobalPosition) is Vector2 q)
+				{
+					var col = p.PickupKind == Pickup.Kind.Key ? Pickup.KeyColors[p.KeyColor] : new Color(1f, 0.35f, 0.95f);
+					DrawCircle(q, 6f, new Color(0, 0, 0, 0.6f));
+					DrawCircle(q, 4.5f, col);
+				}
+			}
+			foreach (var e in level.Enemies)
+			{
+				if (!IsInstanceValid(e) || !((IEnemy)e).Alive())
+					continue;
+				if (Map(e.GlobalPosition) is Vector2 q)
+					DrawCircle(q, 4f, new Color(1f, 0.3f, 0.25f));
+			}
+			if (Map(level.Rocket.GlobalPosition) is Vector2 rq)
+				DrawRect(new Rect2(rq - new Vector2(5, 5), new Vector2(10, 10)), new Color(1f, 0.85f, 0.3f));
+			foreach (var n in GetTree().GetNodesInGroup("player"))
+			{
+				if (n is Player other && other != player && Map(other.GlobalPosition) is Vector2 q)
+					DrawCircle(q, 5f, Player.SuitColors[other.ColorIndex % Player.SuitColors.Length]);
+			}
+		}
+		// You are the arrow in the middle, always pointing where the camera looks.
+		DrawColoredPolygon(new[] { c + new Vector2(0, -11), c + new Vector2(8, 8), c + new Vector2(0, 3), c + new Vector2(-8, 8) }, Colors.White);
 	}
 }

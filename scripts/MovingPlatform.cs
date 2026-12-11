@@ -23,6 +23,9 @@ public partial class MovingPlatform : AnimatableBody3D
 		var metal = Kit.Col(new Color(0.33f, 0.35f, 0.4f), 0.45f, 0.8f);
 		var trim = Kit.Col(new Color(0.95f, 0.7f, 0.1f), 0.4f, 0.5f);
 		Kit.Mi(this, Kit.Box(Size), metal);
+		// Deck plate straightened out of the platform in the gameplay concept.
+		var deck = Kit.Mi(this, new PlaneMesh { Size = new Vector2(Size.X, Size.Z) }, Kit.Tex("res://assets/textures/deck.png", 0.45f, 0.55f), new Vector3(0, Size.Y * 0.5f + 0.01f, 0));
+		deck.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
 		foreach (float sx in new[] { -1f, 1f })
 			foreach (float sz in new[] { -1f, 1f })
 				Kit.Mi(this, Kit.Box(new Vector3(0.5f, Size.Y + 0.04f, 0.5f)), trim, new Vector3(sx * (Size.X * 0.5f - 0.25f), 0, sz * (Size.Z * 0.5f - 0.25f)));

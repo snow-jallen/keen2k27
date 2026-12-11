@@ -17,6 +17,8 @@ public partial class Level : Node3D
 	const string RockTex = "res://assets/textures/rock.png";
 	const string CliffTex = "res://assets/textures/cliff.png";
 	const string GroundTex = "res://assets/textures/ground.png";
+	const string MesaTex = "res://assets/textures/mesa.png";
+	const string RustTex = "res://assets/textures/rust.png";
 	const string SkyTex = "res://assets/textures/sky.png";
 
 	public Player LocalPlayer;
@@ -353,35 +355,41 @@ public partial class Level : Node3D
 		{
 			BackgroundMode = Godot.Environment.BGMode.Sky,
 			Sky = new Sky { SkyMaterial = new PanoramaSkyMaterial { Panorama = GD.Load<Texture2D>(SkyTex) } },
-			AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-			AmbientLightEnergy = 0.75f,
+			// The sky is a dusky night; light the canyon warmly like the gameplay concept.
+			AmbientLightSource = Godot.Environment.AmbientSource.Color,
+			AmbientLightColor = new Color(0.78f, 0.6f, 0.62f),
+			AmbientLightEnergy = 0.62f,
 			ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
 			TonemapMode = Godot.Environment.ToneMapper.Filmic,
-			TonemapExposure = 1.05f,
+			TonemapExposure = 1.0f,
 			GlowEnabled = true,
-			GlowIntensity = 0.7f,
-			GlowBloom = 0.06f,
-			GlowHdrThreshold = 1.1f,
+			GlowIntensity = 0.8f,
+			GlowBloom = 0.08f,
+			GlowHdrThreshold = 1.0f,
 			FogEnabled = true,
-			FogLightColor = new Color(0.75f, 0.47f, 0.38f),
-			FogDensity = 0.005f,
+			FogLightColor = new Color(0.85f, 0.6f, 0.5f),
+			FogDensity = 0.0022f,
 			FogSkyAffect = 0f,
 			SsaoEnabled = true,
+			SsaoIntensity = 2.2f,
+			AdjustmentEnabled = true,
+			AdjustmentSaturation = 1.18f,
+			AdjustmentContrast = 1.06f,
 		};
 		AddChild(new WorldEnvironment { Environment = env });
 		AddChild(new DirectionalLight3D
 		{
-			RotationDegrees = new Vector3(-48, -35, 0),
-			LightColor = new Color(1f, 0.84f, 0.68f),
-			LightEnergy = 1.3f,
+			RotationDegrees = new Vector3(-58, -62, 0),
+			LightColor = new Color(1f, 0.83f, 0.64f),
+			LightEnergy = 1.4f,
 			ShadowEnabled = true,
 			DirectionalShadowMaxDistance = 90f,
 		});
 		AddChild(new DirectionalLight3D
 		{
 			RotationDegrees = new Vector3(-25, 150, 0),
-			LightColor = new Color(0.55f, 0.45f, 1f),
-			LightEnergy = 0.35f,
+			LightColor = new Color(0.6f, 0.45f, 1f),
+			LightEnergy = 0.4f,
 		});
 	}
 
@@ -394,11 +402,34 @@ public partial class Level : Node3D
 		return b;
 	}
 
+	/// <summary>Lumpy rock block: rounded visual mesh, exact box collision.</summary>
+	StaticBody3D Rock(Vector3 pos, Vector3 size, Material mat, float lump = 0.14f)
+	{
+		var b = new StaticBody3D { Position = pos, CollisionLayer = 1, CollisionMask = 0 };
+		int seed = Mathf.Abs((int)(pos.X * 13f + pos.Y * 5f + pos.Z * 7f)) % 997;
+		Kit.Mi(b, Kit.RockMesh(size, seed, lump), mat);
+		b.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size } });
+		AddChild(b);
+		return b;
+	}
+
+	/// <summary>Ledged cliff face standing on its base plane, facing along <paramref name="facing"/>.</summary>
+	void CliffFace(Vector3 basePos, Vector3 facing, float length, float height, Material mat, int seed)
+	{
+		var b = new StaticBody3D { Position = basePos, CollisionLayer = 1, CollisionMask = 0 };
+		b.Rotation = new Vector3(0, Mathf.Atan2(-facing.Z, facing.X), 0);
+		var mesh = Kit.CliffMesh(length, height, seed);
+		Kit.Mi(b, mesh, mat);
+		b.AddChild(new CollisionShape3D { Shape = mesh.CreateTrimeshShape() });
+		AddChild(b);
+	}
+
 	void BuildTerrain()
 	{
-		var ground = Kit.Tri(GroundTex, 0.22f);
-		var cliff = Kit.Tri(CliffTex, 0.07f);
-		var rock = Kit.Tri(RockTex, 0.16f);
+		var ground = Kit.Tri(GroundTex, 0.2f);
+		var cliff = Kit.Tri(CliffTex, 0.06f);
+		var mesa = Kit.Tri(MesaTex, 0.08f);
+		var rock = Kit.Tri(RockTex, 0.14f);
 
 		// Canyon floor, split by the acid river.
 		Box(new Vector3(0, -3, -25), new Vector3(52, 6, 80), ground);       // A: z 15 .. -65
@@ -407,45 +438,49 @@ public partial class Level : Node3D
 		Box(new Vector3(0, -3, -178), new Vector3(52, 6, 56), ground);      // D: -150 .. -206
 		Box(new Vector3(0, -3, -229), new Vector3(52, 6, 46), ground);      // E: -206 .. -252
 
-		// Canyon walls and end caps.
+		// Canyon walls and end caps: solid backing boxes with ledged cliff faces in front.
 		Box(new Vector3(-27, 12, -118), new Vector3(6, 30, 274), cliff);
 		Box(new Vector3(27, 12, -118), new Vector3(6, 30, 274), cliff);
 		Box(new Vector3(0, 12, 17), new Vector3(60, 30, 6), cliff);
 		Box(new Vector3(0, 12, -253), new Vector3(60, 30, 6), cliff);
+		CliffFace(new Vector3(-24, -2.5f, -118), Vector3.Right, 268, 30, cliff, 11);
+		CliffFace(new Vector3(24, -2.5f, -118), Vector3.Left, 268, 30, cliff, 23);
+		CliffFace(new Vector3(0, -2.5f, 14), Vector3.Forward, 48, 30, cliff, 37);
+		CliffFace(new Vector3(0, -2.5f, -250), Vector3.Back, 48, 30, cliff, 41);
 
 		// Section A: practice steps.
-		Box(new Vector3(-12, 0.75f, -30), new Vector3(4, 1.5f, 4), rock);
-		Box(new Vector3(-12, 1.5f, -35), new Vector3(4, 3, 4), rock);
-		Box(new Vector3(-12, 2.25f, -40), new Vector3(4, 4.5f, 4), rock);
+		Rock(new Vector3(-12, 0.75f, -30), new Vector3(4, 1.5f, 4), rock);
+		Rock(new Vector3(-12, 1.5f, -35), new Vector3(4, 3, 4), rock);
+		Rock(new Vector3(-12, 2.25f, -40), new Vector3(4, 4.5f, 4), rock);
 
 		// Section B: acid crossing.
 		Props.Acid(this, new Vector3(0, -0.7f, -82), new Vector2(48, 34));
 		foreach (var p in new[] { new Vector3(-3, 0, -68.5f), new Vector3(2, 0, -73.5f), new Vector3(4.5f, 0, -79), new Vector3(0, 0, -96.5f) })
-			Box(new Vector3(p.X, -2.5f, p.Z), new Vector3(3, 5, 3), rock);
-		Box(new Vector3(11, -1.75f, -80), new Vector3(3, 6.5f, 3), rock);  // red key pillar, top 1.5
+			Rock(new Vector3(p.X, -2.5f, p.Z), new Vector3(3, 5, 3), rock);
+		Rock(new Vector3(11, -1.75f, -80), new Vector3(3, 6.5f, 3), rock);  // red key pillar, top 1.5
 		Platform(new Vector3(4, -0.25f, -84), new Vector3(0, -0.25f, -93), 5f);
 
 		// Gates between sections.
-		Gate(-101f, "red", cliff);
-		Gate(-152f, "yellow", cliff);
-		Gate(-207f, "green", cliff);
+		Gate(-101f, "red", mesa);
+		Gate(-152f, "yellow", mesa);
+		Gate(-207f, "green", mesa);
 
 		// Section C: super-bounce tower and the lift mesa.
-		Box(new Vector3(14, 2.75f, -120), new Vector3(6, 5.5f, 6), rock);
-		Box(new Vector3(-18, 4, -142), new Vector3(10, 8, 8), cliff);
+		Rock(new Vector3(14, 2.75f, -120), new Vector3(6, 5.5f, 6), rock);
+		Rock(new Vector3(-18, 4, -142), new Vector3(10, 8, 8), mesa);
 		Platform(new Vector3(-10.5f, 0f, -142), new Vector3(-10.5f, 7.75f, -142), 7f);
 
 		// Section D: floating steps up to the plateau.
-		Box(new Vector3(6, 1.1f, -160), new Vector3(3, 1, 3), rock);
-		Box(new Vector3(10, 2.7f, -165), new Vector3(3, 1, 3), rock);
-		Box(new Vector3(6, 4.3f, -170), new Vector3(3, 1, 3), rock);
+		Rock(new Vector3(6, 1.1f, -160), new Vector3(3, 1, 3), rock);
+		Rock(new Vector3(10, 2.7f, -165), new Vector3(3, 1, 3), rock);
+		Rock(new Vector3(6, 4.3f, -170), new Vector3(3, 1, 3), rock);
 		Platform(new Vector3(2, 6.15f, -175), new Vector3(-6, 6.15f, -175), 6f);
-		Box(new Vector3(-16, 4, -180), new Vector3(14, 8, 12), cliff);
+		Rock(new Vector3(-16, 4, -180), new Vector3(14, 8, 12), mesa);
 
 		// Section E: final arena.
-		Box(new Vector3(0, 0.75f, -232), new Vector3(3, 1.5f, 3), rock);
-		Box(new Vector3(9, 1.2f, -240), new Vector3(3, 2.4f, 3), rock);
-		Box(new Vector3(16, 2.4f, -244), new Vector3(8, 4.8f, 6), cliff);
+		Rock(new Vector3(0, 0.75f, -232), new Vector3(3, 1.5f, 3), rock);
+		Rock(new Vector3(9, 1.2f, -240), new Vector3(3, 2.4f, 3), rock);
+		Rock(new Vector3(16, 2.4f, -244), new Vector3(8, 4.8f, 6), mesa);
 
 		Props.Checkpoint(this, new Vector3(0, 0, -105));
 		Props.Checkpoint(this, new Vector3(0, 0, -156));
@@ -459,9 +494,9 @@ public partial class Level : Node3D
 
 	void Gate(float z, string color, Material mat)
 	{
-		Box(new Vector3(-14, 12, z), new Vector3(22, 30, 2), mat);
-		Box(new Vector3(14, 12, z), new Vector3(22, 30, 2), mat);
-		Box(new Vector3(0, 16.25f, z), new Vector3(6, 21.5f, 2), mat);
+		Rock(new Vector3(-14, 12, z), new Vector3(22, 30, 2.4f), mat, 0.25f);
+		Rock(new Vector3(14, 12, z), new Vector3(22, 30, 2.4f), mat, 0.25f);
+		Rock(new Vector3(0, 16.25f, z), new Vector3(6, 21.5f, 2.4f), mat, 0.25f);
 		var d = new Door { KeyColor = color, Idx = Doors.Count, Level = this, Position = new Vector3(0, 2.75f, z) };
 		d.Name = $"Door{d.Idx}";
 		Doors.Add(d);
@@ -484,64 +519,131 @@ public partial class Level : Node3D
 			(new(-18, 0, -248), purple),
 		};
 		foreach (var (pos, c) in spots)
-			Crystals(pos, c);
+			Crystals(pos, c, Vector3.Up, 1.3f);
+		// Crystal veins growing out of the cliff faces.
+		for (int i = 0; i < 26; i++)
+		{
+			float side = i % 2 == 0 ? -1f : 1f;
+			float z = _rng.RandfRange(10f, -246f);
+			float y = _rng.RandfRange(2.5f, 16f);
+			var outward = new Vector3(-side, _rng.RandfRange(0.2f, 0.9f), 0).Normalized();
+			Crystals(new Vector3(side * 23.6f, y, z), _rng.Randf() < 0.6f ? purple : cyan, outward, _rng.RandfRange(0.6f, 1.1f));
+		}
 		for (int i = 0; i < 18; i++)
 		{
 			float side = i % 2 == 0 ? -1f : 1f;
 			float z = _rng.RandfRange(10f, -248f);
 			if (z < -63f && z > -100f)
 				continue;
-			Mushrooms(new Vector3(side * _rng.RandfRange(18f, 23f), 0, z));
+			Mushrooms(new Vector3(side * _rng.RandfRange(18f, 22f), 0, z));
 		}
-		var rock = Kit.Tri(RockTex, 0.2f);
-		for (int i = 0; i < 34; i++)
+		for (int i = 0; i < 40; i++)
+		{
+			float side = i % 2 == 0 ? -1f : 1f;
+			float z = _rng.RandfRange(12f, -248f);
+			if ((z < -63f && z > -100f) || Mathf.Abs(z + 152f) < 3f || Mathf.Abs(z + 207f) < 3f)
+				continue;
+			Plant(new Vector3(side * _rng.RandfRange(15f, 21.5f), 0, z));
+		}
+		var rock = Kit.Tri(RockTex, 0.14f);
+		for (int i = 0; i < 40; i++)
 		{
 			float side = i % 2 == 0 ? -1f : 1f;
 			float z = _rng.RandfRange(10f, -248f);
 			if ((z < -62f && z > -101f) || Mathf.Abs(z + 152f) < 4f || Mathf.Abs(z + 207f) < 4f)
 				continue;
-			float r = _rng.RandfRange(0.8f, 2f);
+			float r = _rng.RandfRange(0.7f, 2.2f);
+			var size = new Vector3(r * 2f, r * 1.3f, r * 2.3f);
 			var b = new StaticBody3D
 			{
-				Position = new Vector3(side * _rng.RandfRange(17f, 23.5f), r * 0.35f, z),
-				Rotation = new Vector3(_rng.Randf() * Mathf.Tau, _rng.Randf() * Mathf.Tau, 0),
+				Position = new Vector3(side * _rng.RandfRange(17f, 22f), size.Y * 0.4f, z),
+				Rotation = new Vector3(_rng.RandfRange(-0.25f, 0.25f), _rng.Randf() * Mathf.Tau, _rng.RandfRange(-0.25f, 0.25f)),
 			};
-			Kit.Mi(b, Kit.Sphere(r, r * 1.5f, 10), rock, null, null, new Vector3(1f, 0.8f, 1.15f));
-			b.AddChild(new CollisionShape3D { Shape = new SphereShape3D { Radius = r * 0.75f } });
+			Kit.Mi(b, Kit.RockMesh(size, i, 0.3f), rock);
+			b.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size * 0.8f } });
 			AddChild(b);
 		}
-		// Rusty pipes running along the canyon walls.
-		var pipe = Kit.Col(new Color(0.42f, 0.36f, 0.33f), 0.55f, 0.8f);
-		var flange = Kit.Col(new Color(0.3f, 0.27f, 0.26f), 0.5f, 0.85f);
+		// Rusty pipes bolted along the canyon walls, as in the concept shot.
+		var pipe = Kit.Tri(RustTex, 0.35f, new Color(0.75f, 0.72f, 0.72f));
+		var flange = Kit.Col(new Color(0.3f, 0.28f, 0.28f), 0.45f, 0.85f);
 		foreach (float side in new[] { -1f, 1f })
 		{
-			foreach (float y in new[] { 6.5f, 10f })
+			float x = side * 22.1f;
+			foreach (float y in new[] { 7f, 10.5f })
 			{
-				Kit.Mi(this, Kit.Cyl(0.45f, 0.45f, 262f, 12), pipe, new Vector3(side * 23.8f, y, -118), new Vector3(Mathf.Pi / 2, 0, 0));
+				Kit.Mi(this, Kit.Cyl(0.45f, 0.45f, 262f, 14), pipe, new Vector3(x, y, -118), new Vector3(Mathf.Pi / 2, 0, 0));
 				for (int k = 0; k < 33; k++)
-					Kit.Mi(this, Kit.Cyl(0.6f, 0.6f, 0.3f, 12), flange, new Vector3(side * 23.8f, y, 12f - k * 8f), new Vector3(Mathf.Pi / 2, 0, 0));
+					Kit.Mi(this, Kit.Cyl(0.62f, 0.62f, 0.35f, 14), flange, new Vector3(x, y, 12f - k * 8f), new Vector3(Mathf.Pi / 2, 0, 0));
 			}
 			for (int k = 0; k < 7; k++)
-				Kit.Mi(this, Kit.Cyl(0.4f, 0.4f, 6.5f, 12), pipe, new Vector3(side * 23.6f, 3.25f, 5f - k * 38f));
+			{
+				float z = 5f - k * 38f;
+				Kit.Mi(this, Kit.Cyl(0.4f, 0.4f, 7f, 14), pipe, new Vector3(x, 3.5f, z));
+				Kit.Mi(this, Kit.Sphere(0.55f), flange, new Vector3(x, 7f, z));
+				Kit.Mi(this, Kit.Cyl(0.6f, 0.6f, 0.3f, 14), flange, new Vector3(x, 0.15f, z));
+			}
 		}
 	}
 
-	void Crystals(Vector3 pos, Color c)
+	/// <summary>Cluster of glowing hexagonal crystals growing along <paramref name="up"/>.</summary>
+	void Crystals(Vector3 pos, Color c, Vector3 up, float scale)
 	{
 		var n = Kit.Pivot(this, pos);
-		var mat = Kit.Crystal(c);
-		int count = _rng.RandiRange(3, 6);
+		n.Basis = AlignY(up) * Basis.FromScale(Vector3.One * scale);
+		var mats = new[] { Kit.Crystal(c), Kit.Crystal(c.Lerp(new Color(1f, 0.5f, 0.9f), 0.35f)) };
+		int count = _rng.RandiRange(4, 8);
 		for (int i = 0; i < count; i++)
 		{
-			float h = _rng.RandfRange(0.8f, 2.8f);
-			float r = _rng.RandfRange(0.18f, 0.42f);
+			float h = _rng.RandfRange(0.8f, 3.2f) * (i == 0 ? 1.4f : 1f);
+			float r = h * _rng.RandfRange(0.12f, 0.18f);
 			var p = Kit.Pivot(n,
-				new Vector3(_rng.RandfRange(-0.6f, 0.6f), 0, _rng.RandfRange(-0.6f, 0.6f)),
-				new Vector3(_rng.RandfRange(-0.5f, 0.5f), _rng.Randf() * Mathf.Tau, _rng.RandfRange(-0.5f, 0.5f)));
-			Kit.Mi(p, Kit.Cyl(r, r, h, 6), mat, new Vector3(0, h * 0.5f, 0));
-			Kit.Mi(p, Kit.Cyl(0f, r, h * 0.3f, 6), mat, new Vector3(0, h + h * 0.15f, 0));
+				new Vector3(_rng.RandfRange(-0.7f, 0.7f), -0.2f, _rng.RandfRange(-0.7f, 0.7f)),
+				new Vector3(_rng.RandfRange(-0.6f, 0.6f), _rng.Randf() * Mathf.Tau, _rng.RandfRange(-0.6f, 0.6f)));
+			var mat = mats[i % 2];
+			Kit.Mi(p, Kit.Cyl(r, r * 0.9f, h, 6), mat, new Vector3(0, h * 0.5f, 0));
+			Kit.Mi(p, Kit.Cyl(0f, r, h * 0.35f, 6), mat, new Vector3(0, h + h * 0.175f, 0));
 		}
-		Kit.Light(n, c, 7f, 1.4f, new Vector3(0, 1.5f, 0));
+		Kit.Light(n, c, 8f, 1.8f, new Vector3(0, 1.5f, 0));
+	}
+
+	static Basis AlignY(Vector3 up)
+	{
+		up = up.Normalized();
+		var side = Mathf.Abs(up.Dot(Vector3.Forward)) > 0.95f ? Vector3.Right : up.Cross(Vector3.Forward).Normalized();
+		var fwd = side.Cross(up).Normalized();
+		return new Basis(side, up, fwd);
+	}
+
+	/// <summary>Alien plant: a rosette of purple/teal blades, sometimes with a flower stalk or glowing bulb.</summary>
+	void Plant(Vector3 pos)
+	{
+		var n = Kit.Pivot(this, pos, new Vector3(0, _rng.Randf() * Mathf.Tau, 0));
+		float s = _rng.RandfRange(0.7f, 1.5f);
+		n.Scale = Vector3.One * s;
+		var leafA = Kit.Col(new Color(0.5f, 0.28f, 0.75f), 0.6f);
+		var leafB = Kit.Col(new Color(0.22f, 0.5f, 0.68f), 0.6f);
+		int blades = _rng.RandiRange(7, 12);
+		for (int i = 0; i < blades; i++)
+		{
+			float a = i * Mathf.Tau / blades + _rng.RandfRange(-0.2f, 0.2f);
+			float len = _rng.RandfRange(0.7f, 1.2f);
+			var p = Kit.Pivot(n, null, new Vector3(0, a, 0));
+			var tilt = Kit.Pivot(p, null, new Vector3(_rng.RandfRange(0.6f, 1.1f), 0, 0));
+			Kit.Mi(tilt, Kit.Sphere(0.5f, -1f, 8), i % 3 == 0 ? leafB : leafA, new Vector3(0, len * 0.5f, 0), null, new Vector3(0.28f, len, 0.06f));
+		}
+		float roll = _rng.Randf();
+		if (roll < 0.45f)
+		{
+			float h = _rng.RandfRange(0.9f, 1.5f);
+			Kit.Mi(n, Kit.Cyl(0.03f, 0.05f, h), Kit.Col(new Color(0.55f, 0.45f, 0.2f), 0.7f), new Vector3(0, h * 0.5f, 0));
+			Kit.Mi(n, Kit.Sphere(0.12f, 0.45f, 10), Kit.Glow(new Color(1f, 0.6f, 0.15f), 0.8f), new Vector3(0, h + 0.15f, 0));
+		}
+		else if (roll < 0.65f)
+		{
+			Kit.Mi(n, Kit.Cyl(0.025f, 0.04f, 0.7f), leafB, new Vector3(0, 0.35f, 0));
+			Kit.Mi(n, Kit.Sphere(0.13f), Kit.Glow(new Color(0.3f, 0.9f, 1f), 3f), new Vector3(0, 0.75f, 0));
+			Kit.Light(n, new Color(0.3f, 0.9f, 1f), 3f, 1f, new Vector3(0, 0.8f, 0));
+		}
 	}
 
 	void Mushrooms(Vector3 pos)

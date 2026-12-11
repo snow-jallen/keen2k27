@@ -5,19 +5,24 @@ namespace PogoPatrol;
 /// <summary>Builders for small level props that do not need their own script.</summary>
 public static class Props
 {
+	// Two scrolling layers of the acid texture cut from the gameplay concept, made to glow.
 	const string AcidShader = @"
 shader_type spatial;
-uniform vec3 base_col = vec3(0.3, 1.0, 0.15);
+uniform sampler2D tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform vec2 tiling = vec2(8.0, 6.0);
 void vertex() {
 	VERTEX.y += sin(VERTEX.x * 0.8 + TIME * 2.0) * 0.05 + cos(VERTEX.z * 0.6 + TIME * 1.5) * 0.05;
 }
 void fragment() {
-	vec2 uv = UV * 14.0;
+	vec2 uv = UV * tiling;
 	float t = TIME;
-	float w = sin(uv.x * 1.7 + t * 1.3) * cos(uv.y * 1.3 - t * 0.9) + 0.5 * sin((uv.x + uv.y) * 2.3 + t * 2.0);
-	ALBEDO = base_col * 0.25;
-	EMISSION = base_col * (1.0 + 0.6 * w);
-	ROUGHNESS = 0.12;
+	vec3 a = texture(tex, uv + vec2(t * 0.020, t * 0.012)).rgb;
+	vec3 b = texture(tex, uv * 1.37 + vec2(-t * 0.015, t * 0.021)).rgb;
+	vec3 c = mix(a, b, 0.45);
+	float pulse = 0.85 + 0.15 * sin(t * 1.7 + uv.x * 0.9 + uv.y * 0.6);
+	ALBEDO = c * 0.4;
+	EMISSION = c * c * 2.2 * pulse + vec3(0.05, 0.22, 0.0);
+	ROUGHNESS = 0.1;
 	SPECULAR = 0.8;
 }
 ";
@@ -39,8 +44,28 @@ void fragment() {
 	{
 		var mesh = new PlaneMesh { Size = size, SubdivideWidth = 48, SubdivideDepth = 36 };
 		var mat = new ShaderMaterial { Shader = new Shader { Code = AcidShader } };
+		mat.SetShaderParameter("tex", GD.Load<Texture2D>("res://assets/textures/acid.png"));
+		mat.SetShaderParameter("tiling", size / 6f);
 		var mi = Kit.Mi(level, mesh, mat, center);
 		mi.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+		var bubbles = new CpuParticles3D
+		{
+			Mesh = Kit.Sphere(0.12f, -1f, 8),
+			MaterialOverride = Kit.Glow(new Color(0.55f, 1f, 0.3f), 2.5f),
+			Amount = 60,
+			Lifetime = 1.6f,
+			EmissionShape = CpuParticles3D.EmissionShapeEnum.Box,
+			EmissionBoxExtents = new Vector3(size.X * 0.5f, 0.05f, size.Y * 0.5f),
+			Direction = Vector3.Up,
+			Spread = 15f,
+			InitialVelocityMin = 0.3f,
+			InitialVelocityMax = 0.9f,
+			Gravity = new Vector3(0, -0.6f, 0),
+			ScaleAmountMin = 0.4f,
+			ScaleAmountMax = 1.4f,
+			Position = center,
+		};
+		level.AddChild(bubbles);
 		for (int i = 0; i < 3; i++)
 		{
 			float z = center.Z - size.Y * 0.5f + size.Y * (i + 0.5f) / 3f;
