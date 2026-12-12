@@ -149,7 +149,6 @@ public partial class Glorb : CharacterBody2D, IEnemy
 			_deadT = 0f;
 			Sfx.I.Play("zap", -4f);
 			Kit.Burst(GetParent(), GlobalPosition + new Vector2(0, -24), new Color(0.4f, 1f, 0.8f), 16, 380f);
-			GetChild<CollisionShape2D>(0).SetDeferred(CollisionShape2D.PropertyName.Disabled, true);
 		}
 	}
 

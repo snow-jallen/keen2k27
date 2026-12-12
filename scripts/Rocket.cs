@@ -34,8 +34,9 @@ public partial class Rocket : Node2D
 			InitialVelocityMin = 120f,
 			InitialVelocityMax = 320f,
 			Gravity = new Vector2(0, -40),
-			ScaleAmountMin = 14f,
-			ScaleAmountMax = 34f,
+			Texture = Kit.Puff,
+			ScaleAmountMin = 1.6f,
+			ScaleAmountMax = 4f,
 			Color = new Color(0.85f, 0.8f, 0.78f, 0.45f),
 			ZIndex = 9,
 		};
@@ -56,8 +57,9 @@ public partial class Rocket : Node2D
 			Spread = 12f,
 			InitialVelocityMin = 500f,
 			InitialVelocityMax = 800f,
-			ScaleAmountMin = 8f,
-			ScaleAmountMax = 16f,
+			Texture = Kit.Puff,
+			ScaleAmountMin = 0.9f,
+			ScaleAmountMax = 1.8f,
 			Color = new Color(1f, 0.7f, 0.25f),
 			ZIndex = -1,
 		};

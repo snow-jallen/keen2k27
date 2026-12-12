@@ -43,6 +43,7 @@ public partial class Level : Node2D
 	Camera2D _cam;
 	bool _title;
 	float _titleT;
+	float _floorY = float.NaN;
 	bool _stateDirty;
 	float _enemyNetT;
 	bool _won;
@@ -125,10 +126,12 @@ public partial class Level : Node2D
 		}
 		else if (LocalPlayer != null && IsInstanceValid(LocalPlayer) && !LocalPlayer.Dead)
 		{
-			target = LocalPlayer.GlobalPosition + new Vector2(LocalPlayer.Facing * 150f, -110f);
-			// Peek down while falling so you can see where you'll land.
-			if (LocalPlayer.Velocity.Y > 600f)
-				target.Y += 120f;
+			// Follow the height you last stood at, so pogo bounces don't bob the view,
+			// but never let the player leave a band around the middle of the screen.
+			var pp = LocalPlayer.GlobalPosition;
+			if (LocalPlayer.OnFloorNow || float.IsNaN(_floorY))
+				_floorY = pp.Y;
+			target = new Vector2(pp.X + LocalPlayer.Facing * 150f, Mathf.Clamp(_floorY - 130f, pp.Y - 190f, pp.Y + 250f));
 		}
 		else
 		{
@@ -138,6 +141,16 @@ public partial class Level : Node2D
 		p.X = Mathf.Lerp(p.X, target.X, 1f - Mathf.Exp(-k * delta));
 		p.Y = Mathf.Lerp(p.Y, target.Y, 1f - Mathf.Exp(-k * 0.8f * delta));
 		_cam.GlobalPosition = p;
+	}
+
+	/// <summary>Jump the camera straight to the local player (after a respawn or warp).</summary>
+	public void SnapCamera()
+	{
+		if (LocalPlayer == null)
+			return;
+		_floorY = LocalPlayer.GlobalPosition.Y;
+		_cam.GlobalPosition = LocalPlayer.GlobalPosition + new Vector2(LocalPlayer.Facing * 150f, -130f);
+		_cam.ResetSmoothing();
 	}
 
 	/// <summary>Camera centre, clamped like the camera's limits.</summary>
@@ -240,7 +253,10 @@ public partial class Level : Node2D
 	{
 		Request("died");
 		if (!Ended)
+		{
 			LocalPlayer.Respawn(GameState.I.Checkpoint);
+			_floorY = LocalPlayer.GlobalPosition.Y;
+		}
 	}
 
 	public void SendPlayerState(Godot.Collections.Array s) => Rpc(MethodName.RpcPlayerState, s);

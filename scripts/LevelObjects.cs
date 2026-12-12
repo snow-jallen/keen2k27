@@ -195,8 +195,9 @@ void fragment() {
 			InitialVelocityMin = 30f,
 			InitialVelocityMax = 80f,
 			Gravity = new Vector2(0, 60),
-			ScaleAmountMin = 3f,
-			ScaleAmountMax = 7f,
+			Texture = Kit.Puff,
+			ScaleAmountMin = 0.25f,
+			ScaleAmountMax = 0.55f,
 			Color = new Color(0.7f, 1f, 0.5f, 0.8f),
 			ZIndex = 1,
 		};

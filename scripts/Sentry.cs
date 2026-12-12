@@ -50,8 +50,9 @@ public partial class Sentry : Node2D, IEnemy
 			Gravity = new Vector2(0, -50),
 			InitialVelocityMin = 20f,
 			InitialVelocityMax = 50f,
-			ScaleAmountMin = 5f,
-			ScaleAmountMax = 11f,
+			Texture = Kit.Puff,
+			ScaleAmountMin = 0.5f,
+			ScaleAmountMax = 1.1f,
 			Color = new Color(0.2f, 0.2f, 0.22f, 0.55f),
 		};
 		AddChild(_smoke);

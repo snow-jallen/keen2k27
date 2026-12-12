@@ -221,7 +221,8 @@ public partial class Main : Node
 		_state = State.Playing;
 		_endReady = false;
 		Sfx.I.Play("start");
-		GameState.I.Say("Your ship, the STAR HOPPER, crash-landed at the far end of the canyon\nand lost 4 parts on the way down. Find them and fly home!");
+		if (!_args.ContainsKey("demo"))
+			GameState.I.Say("Your ship, the STAR HOPPER, crash-landed at the far end of the canyon\nand lost 4 parts on the way down. Find them and fly home!");
 		ApplyDebugArgs();
 	}
 
@@ -517,6 +518,7 @@ public partial class Main : Node
 		}
 		if (_args.ContainsKey("pogo"))
 			p.Pogo = true;
+		_level.SnapCamera();
 		if (_args.ContainsKey("gallery"))
 		{
 			// Pose one of each enemy next to the player for close-up screenshots.
@@ -527,6 +529,67 @@ public partial class Main : Node
 			actors.AddChild(new Klanker { Level = _level, Position = at + new Vector2(330, 0) });
 			var s = at + new Vector2(250, -230);
 			actors.AddChild(new Sentry { Level = _level, Position = s, Home = s, Range = 0f });
+		}
+		if (_args.TryGetValue("give", out var give))
+		{
+			foreach (var item in give.Split(','))
+			{
+				if (item == "parts")
+					for (int i = 0; i < 4; i++)
+						GameState.I.AddPart(i);
+				else
+					GameState.I.AddKey(item);
+			}
+		}
+		if (_args.TryGetValue("demo", out var demo))
+			RunDemo(demo);
+	}
+
+	/// <summary>
+	/// Plays a scripted run by pressing the real input actions, e.g.
+	/// <c>--demo=right:1.2,right+jump:0.4,wait:0.5,fire:0.05</c>. With --shots=dir it saves a
+	/// screenshot every --shotevery seconds (default 0.5) and quits when the script ends.
+	/// </summary>
+	async void RunDemo(string script)
+	{
+		var names = new Dictionary<string, string>
+		{
+			["left"] = "move_left", ["right"] = "move_right", ["up"] = "look_up", ["down"] = "look_down",
+			["jump"] = "jump", ["pogo"] = "pogo", ["fire"] = "fire",
+		};
+		bool running = true;
+		if (_args.TryGetValue("shots", out var dir))
+			DemoShots(dir, () => running);
+		foreach (var step in script.Split(','))
+		{
+			var parts = step.Split(':');
+			var acts = parts[0].Split('+').Where(names.ContainsKey).Select(a => names[a]).ToList();
+			foreach (var a in acts)
+				Input.ActionPress(a);
+			await Wait(parts.Length > 1 ? parts[1].ToFloat() : 0.1f);
+			foreach (var a in acts)
+				Input.ActionRelease(a);
+			await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
+		}
+		await Wait(1f);
+		running = false;
+		if (dir != null)
+		{
+			await Wait(0.2f);
+			GetTree().Quit();
+		}
+	}
+
+	async void DemoShots(string dir, System.Func<bool> running)
+	{
+		float every = _args.TryGetValue("shotevery", out var e) ? e.ToFloat() : 0.5f;
+		for (int n = 0; running(); n++)
+		{
+			await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+			var p = _level.LocalPlayer;
+			GetViewport().GetTexture().GetImage().SavePng($"{dir}/demo_{n:000}.png");
+			GD.Print($"DEMO {n:000} t={n * every:0.0} pos=({p.GlobalPosition.X / Kit.T:0.0},{p.GlobalPosition.Y / Kit.T:0.0}) dead={p.Dead} pogo={p.Pogo}");
+			await Wait(every);
 		}
 	}
 

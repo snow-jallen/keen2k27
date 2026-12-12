@@ -52,8 +52,9 @@ public partial class Klanker : CharacterBody2D, IEnemy
 			Gravity = new Vector2(0, -60),
 			InitialVelocityMin = 30f,
 			InitialVelocityMax = 60f,
-			ScaleAmountMin = 6f,
-			ScaleAmountMax = 12f,
+			Texture = Kit.Puff,
+			ScaleAmountMin = 0.6f,
+			ScaleAmountMax = 1.2f,
 			Color = new Color(0.25f, 0.22f, 0.22f, 0.6f),
 		};
 		AddChild(_smoke);
@@ -147,7 +148,6 @@ public partial class Klanker : CharacterBody2D, IEnemy
 		Sfx.I.Play("explode");
 		Kit.Burst(GetParent(), GlobalPosition + new Vector2(0, -60), new Color(1f, 0.7f, 0.25f), 30, 520f, 8f);
 		Kit.Burst(GetParent(), GlobalPosition + new Vector2(0, -60), new Color(0.35f, 0.3f, 0.3f), 16, 300f, 10f, 1f);
-		GetChild<CollisionShape2D>(0).SetDeferred(CollisionShape2D.PropertyName.Disabled, true);
 	}
 
 	/// <summary>Local: someone bounced off its head.</summary>

@@ -54,6 +54,23 @@ public static class Kit
 		},
 	};
 
+	static GradientTexture2D _puff;
+
+	/// <summary>Small soft round dot for particles; about 24 px across at scale 1.</summary>
+	public static GradientTexture2D Puff => _puff ??= new GradientTexture2D
+	{
+		Width = 32,
+		Height = 32,
+		Fill = GradientTexture2D.FillEnum.Radial,
+		FillFrom = new Vector2(0.5f, 0.5f),
+		FillTo = new Vector2(0.5f, 0f),
+		Gradient = new Gradient
+		{
+			Offsets = new[] { 0f, 0.55f, 1f },
+			Colors = new[] { Colors.White, new Color(1, 1, 1, 0.8f), new Color(1, 1, 1, 0f) },
+		},
+	};
+
 	public static CanvasItemMaterial Additive => new() { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
 
 	public static Sprite2D Halo(Node parent, Color c, float size, Vector2? pos = null)
@@ -168,8 +185,9 @@ public static class Kit
 			InitialVelocityMin = speed * 0.4f,
 			InitialVelocityMax = speed,
 			Gravity = new Vector2(0, 700f),
-			ScaleAmountMin = size * 0.5f,
-			ScaleAmountMax = size,
+			Texture = Puff,
+			ScaleAmountMin = size * 0.5f / 12f,
+			ScaleAmountMax = size / 12f,
 			Color = c,
 			ZIndex = 20,
 		};
