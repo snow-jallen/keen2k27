@@ -3,22 +3,25 @@ using Godot;
 namespace PogoPatrol;
 
 /// <summary>
-/// The hero. The local player runs physics and input; remote players are
-/// puppets driven by state packets from their owner.
+/// The hero. The local player runs its own physics and streams its state to the
+/// other peers, where it appears as a smoothed puppet.
 /// </summary>
-public partial class Player : CharacterBody3D
+public partial class Player : CharacterBody2D
 {
 	[Signal] public delegate void DiedEventHandler();
 
-	public const float WalkSpeed = 7.5f;
-	public const float PogoSpeed = 8.5f;
-	public const float GroundAccel = 45f;
-	public const float AirAccel = 16f;
-	public const float Gravity = 24f;
-	public const float JumpVel = 10f;
-	public const float PogoVel = 12f;
-	public const float SuperPogoVel = 18f;
-	public const float ShotSpeed = 30f;
+	public const float WalkSpeed = 390f;
+	public const float GroundAccel = 3200f;
+	public const float AirAccel = 1900f;
+	public const float Gravity = 2600f;
+	public const float MaxFall = 1500f;
+	public const float JumpVel = 1100f;
+	public const float JumpCut = 420f;
+	public const float PogoVel = 1240f;
+	public const float SuperPogoVel = 1580f;
+	public const float ShotSpeed = 1250f;
+	public const float Height = 92f;
+	public const float HalfWidth = 18f;
 
 	public static readonly Color[] SuitColors =
 	{
@@ -35,86 +38,67 @@ public partial class Player : CharacterBody3D
 	public bool Boarded;
 	public bool ControlsEnabled = true;
 	public float Invuln;
-	public CameraRig Rig;
+	public int Facing = 1;
 
+	// Animation state shared with the puppet path.
+	public bool OnFloorNow;
+	public float ShootT;
+	public bool AimUp;
+	public float Compress;
+
+	HeroArt _art;
+	Label _tag;
+	float _deadT;
+	Vector2 _deathVel;
+	bool _diedSent;
+	float _fireCd;
 	float _coyote;
 	float _jumpBuffer;
-	float _fireCd;
-	float _ctrlLock;
-	float _aimT;
+	bool _jumping;
+	float _dropT;
 	float _bumpCd;
-	float _walkPhase;
-	float _squash;
-	float _deathT;
-	Vector3 _deathVel;
-	bool _deathReported;
 	float _netT;
-	bool _onFloor = true;
+	Vector2 _netPos;
+	Vector2 _netVel;
 
-	// Puppet state received from the network.
-	Vector3 _netPos;
-	float _netYaw;
-	float _netHSpeed;
-	bool _netAim;
-
-	Node3D _model;
-	Node3D _body;
-	Node3D _torso;
-	Node3D _head;
-	Node3D _legL;
-	Node3D _legR;
-	Node3D _shinL;
-	Node3D _shinR;
-	Node3D _armL;
-	Node3D _armR;
-	Node3D _foreL;
-	Node3D _foreR;
-	Node3D _antenna;
-	Node3D _eyes;
-	Node3D _jetFlames;
-	Node3D _pogoStick;
-	Node3D _spring;
-	float _land;
-	float _antAng;
-	float _antVel;
-	float _blinkT = 2f;
-	float _prevVy;
-	float _puppetPrevY;
-	float _t;
+	public Rect2 Hitbox => new(GlobalPosition.X - HalfWidth, GlobalPosition.Y - Height, HalfWidth * 2f, Height);
 
 	public override void _Ready()
 	{
 		AddToGroup("player");
-		CollisionLayer = 2;
-		CollisionMask = IsLocal ? 1u | 4u : 0u;
-		FloorSnapLength = 0.35f;
+		CollisionLayer = Kit.PlayerLayer;
+		CollisionMask = Kit.WorldLayer | Kit.LedgeLayer;
+		FloorSnapLength = 10f;
 		FloorMaxAngle = Mathf.DegToRad(50f);
-		AddChild(new CollisionShape3D
+		AddChild(new CollisionShape2D
 		{
-			Shape = new CapsuleShape3D { Radius = 0.4f, Height = 1.6f },
-			Position = new Vector3(0, 0.8f, 0),
+			Shape = new RectangleShape2D { Size = new Vector2(HalfWidth * 2f, Height) },
+			Position = new Vector2(0, -Height / 2f),
 		});
-		BuildModel();
-		_netPos = GlobalPosition;
-		if (IsLocal)
+		_art = new HeroArt { Hero = this, ZIndex = 5 };
+		AddChild(_art);
+		if (!IsLocal)
 		{
-			Rig = new CameraRig { Target = this };
-			AddChild(Rig);
-		}
-		else
-		{
-			AddChild(new Label3D
+			_tag = new Label
 			{
 				Text = $"P{ColorIndex + 1}",
-				Billboard = BaseMaterial3D.BillboardModeEnum.Enabled,
-				FontSize = 48,
-				OutlineSize = 12,
-				Modulate = SuitColors[ColorIndex % SuitColors.Length].Lightened(0.3f),
-				PixelSize = 0.01f,
-				Position = new Vector3(0, 2.35f, 0),
-				NoDepthTest = true,
-			});
+				Position = new Vector2(-40, -150),
+				Size = new Vector2(80, 30),
+				HorizontalAlignment = HorizontalAlignment.Center,
+				LabelSettings = new LabelSettings
+				{
+					Font = Kit.Font,
+					FontSize = 22,
+					FontColor = SuitColors[ColorIndex % SuitColors.Length].Lightened(0.3f),
+					OutlineSize = 6,
+					OutlineColor = Colors.Black,
+				},
+			};
+			AddChild(_tag);
+			CollisionLayer = 0;
+			CollisionMask = 0;
 		}
+		_netPos = GlobalPosition;
 	}
 
 	public override void _PhysicsProcess(double deltaD)
@@ -125,553 +109,540 @@ public partial class Player : CharacterBody3D
 			PuppetProcess(delta);
 			return;
 		}
+		ShootT = Mathf.Max(ShootT - delta, 0f);
+		if (Dead)
+		{
+			DeathProcess(delta);
+		}
+		else if (!Boarded)
+		{
+			Move(delta);
+			CheckEnemies();
+		}
 		_netT -= delta;
-		if (_netT <= 0f && Net.I.IsOnline() && Level != null)
+		if (_netT <= 0f && Net.I.IsOnline())
 		{
 			_netT = 1f / 30f;
 			Level.SendPlayerState(NetState());
 		}
-		if (Boarded)
-			return;
-		if (Dead)
-		{
-			DeathProcess(delta);
-			return;
-		}
-		Invuln = Mathf.Max(Invuln - delta, 0f);
-		_fireCd -= delta;
-		_ctrlLock -= delta;
-		_aimT -= delta;
-		_bumpCd -= delta;
-
-		var input = Vector2.Zero;
-		if (ControlsEnabled)
-		{
-			input = Input.GetVector("move_left", "move_right", "move_forward", "move_back");
-			if (Input.IsActionJustPressed("pogo"))
-			{
-				Pogo = !Pogo;
-				Sfx.I.Play("toggle");
-			}
-			if (Input.IsActionJustPressed("fire"))
-				Fire();
-		}
-		var yb = Rig.YawBasis();
-		var dir = yb.X * input.X + yb.Z * input.Y;
-		dir.Y = 0f;
-		if (dir.Length() > 1f)
-			dir = dir.Normalized();
-
-		bool onFloor = IsOnFloor();
-		var hv = new Vector3(Velocity.X, 0f, Velocity.Z);
-		if (_ctrlLock <= 0f)
-		{
-			float speed = Pogo ? PogoSpeed : WalkSpeed;
-			float accel = onFloor && !Pogo ? GroundAccel : AirAccel;
-			hv = hv.MoveToward(dir * speed, accel * delta);
-		}
-
-		_coyote = onFloor ? 0.12f : _coyote - delta;
-		if (ControlsEnabled && Input.IsActionJustPressed("jump"))
-			_jumpBuffer = 0.15f;
-		else
-			_jumpBuffer -= delta;
-
-		float vy = Velocity.Y;
-		if (Pogo)
-		{
-			if (onFloor && vy <= 0.5f)
-			{
-				bool superBounce = ControlsEnabled && Input.IsActionPressed("jump");
-				vy = superBounce ? SuperPogoVel : PogoVel;
-				_squash = 1f;
-				Sfx.I.Play(superBounce ? "superpogo" : "pogo", -2f);
-			}
-		}
-		else if (_jumpBuffer > 0f && _coyote > 0f)
-		{
-			vy = JumpVel;
-			_jumpBuffer = 0f;
-			_coyote = 0f;
-			Sfx.I.Play("jump");
-		}
-		else if (vy > 0f && _ctrlLock <= 0f && !Input.IsActionPressed("jump"))
-		{
-			vy -= Gravity * 1.2f * delta; // release early for a short hop
-		}
-		vy -= Gravity * delta;
-
-		Velocity = new Vector3(hv.X, vy, hv.Z);
-		MoveAndSlide();
-		_onFloor = IsOnFloor();
-		CheckContacts();
-		if (GlobalPosition.Y < -12f)
-			Die(true, "fell");
-		if (_aimT <= 0f && dir.Length() > 0.1f)
-		{
-			var r = _model.Rotation;
-			r.Y = Mathf.LerpAngle(r.Y, Mathf.Atan2(-dir.X, -dir.Z), 1f - Mathf.Exp(-14f * delta));
-			_model.Rotation = r;
-		}
-		Animate(delta, new Vector2(Velocity.X, Velocity.Z).Length(), Velocity.Y, _onFloor, _aimT > 0f);
-		_model.Visible = Invuln <= 0f || Mathf.PosMod(Invuln, 0.2f) < 0.12f;
 	}
 
-	void CheckContacts()
+	void Move(float delta)
 	{
-		for (int i = 0; i < GetSlideCollisionCount(); i++)
+		Invuln = Mathf.Max(Invuln - delta, 0f);
+		_fireCd -= delta;
+		_bumpCd -= delta;
+		bool ctl = ControlsEnabled;
+		float dir = ctl ? Input.GetAxis("move_left", "move_right") : 0f;
+		AimUp = ctl && Input.IsActionPressed("look_up");
+		bool down = ctl && Input.IsActionPressed("look_down");
+		bool jumpHeld = ctl && Input.IsActionPressed("jump");
+
+		if (ctl && Input.IsActionJustPressed("pogo"))
 		{
-			var c = GetSlideCollision(i);
-			if (c.GetCollider() is Glorb g && g.Alive() && c.GetNormal().Y > 0.5f)
+			Pogo = !Pogo;
+			Sfx.I.Play("toggle");
+		}
+		if (dir != 0f)
+			Facing = dir > 0f ? 1 : -1;
+
+		var v = Velocity;
+		bool onFloor = IsOnFloor();
+		_coyote = onFloor ? 0.09f : _coyote - delta;
+		_jumpBuffer = ctl && Input.IsActionJustPressed("jump") ? 0.12f : _jumpBuffer - delta;
+
+		float accel = onFloor && !Pogo ? GroundAccel : AirAccel;
+		v.X = Mathf.MoveToward(v.X, dir * WalkSpeed, accel * delta);
+
+		if (Pogo && onFloor)
+		{
+			// Bounce on every landing; holding jump gives a super bounce.
+			bool super = jumpHeld;
+			v.Y = -(super ? SuperPogoVel : PogoVel);
+			Compress = 1f;
+			_jumping = false;
+			Sfx.I.Play(super ? "superpogo" : "pogo", super ? 0f : -6f);
+		}
+		else if (_jumpBuffer > 0f && _coyote > 0f && !Pogo)
+		{
+			_jumpBuffer = 0f;
+			_coyote = 0f;
+			if (down && OnLedge())
 			{
-				Level.Request("stomp", g.Idx);
-				g.StompFeedback();
-				var v = Velocity;
-				v.Y = Pogo ? PogoVel : 8f;
-				Velocity = v;
+				// Drop down through a one-way ledge.
+				_dropT = 0.22f;
+				v.Y = 120f;
+			}
+			else
+			{
+				v.Y = -JumpVel;
+				_jumping = true;
+				Sfx.I.Play("jump", -4f);
 			}
 		}
-		var chest = GlobalPosition + new Vector3(0, 0.9f, 0);
-		foreach (var n in GetTree().GetNodesInGroup("sentry"))
+		if (_jumping && v.Y < -JumpCut && !jumpHeld)
+			v.Y = -JumpCut;
+		if (v.Y >= 0f)
+			_jumping = false;
+
+		v.Y = Mathf.Min(v.Y + Gravity * delta, MaxFall);
+		_dropT -= delta;
+		CollisionMask = _dropT > 0f ? Kit.WorldLayer : Kit.WorldLayer | Kit.LedgeLayer;
+
+		Velocity = v;
+		MoveAndSlide();
+		if (IsOnCeiling() && Velocity.Y < 0f)
+			Velocity = new Vector2(Velocity.X, 0f);
+		OnFloorNow = IsOnFloor();
+		Compress = Mathf.MoveToward(Compress, 0f, delta * 5f);
+
+		if (ctl && Input.IsActionJustPressed("fire") && _fireCd <= 0f)
+			Fire();
+
+		if (GlobalPosition.Y > LevelMap.H * Kit.T + 200f)
+			Die(true, "fell");
+	}
+
+	bool OnLedge()
+	{
+		var p = GlobalPosition + new Vector2(0, 4f);
+		var map = Level.Map;
+		int cy = Mathf.FloorToInt(p.Y / Kit.T);
+		for (int dx = -1; dx <= 1; dx++)
 		{
-			if (n is Sentry s && s.Alive() && s.GlobalPosition.DistanceTo(chest) < 1.25f)
-			{
-				Die(false, "sentry contact");
-				return;
-			}
+			int cx = Mathf.FloorToInt((p.X + dx * HalfWidth) / Kit.T);
+			if (map.Solid(cx, cy))
+				return false;
 		}
-		if (_bumpCd > 0f)
-			return;
-		foreach (var n in GetTree().GetNodesInGroup("glorb"))
-		{
-			if (n is not Glorb g || g.State != Glorb.Roam)
-				continue;
-			var d = GlobalPosition - g.GlobalPosition;
-			if (d.Y < 0.75f && d.Y > -1f && new Vector2(d.X, d.Z).Length() < 1.15f)
-			{
-				Knockback(new Vector3(d.X, 0, d.Z).Normalized() * 9f + Vector3.Up * 4.5f);
-				_bumpCd = 0.6f;
-				Sfx.I.Play("boing");
-				return;
-			}
-		}
+		return map.At(Mathf.FloorToInt(p.X / Kit.T), cy) == '=';
 	}
 
 	public void Fire()
 	{
-		if (_fireCd > 0f || Dead)
-			return;
 		_fireCd = 0.22f;
 		if (!GameState.I.UseAmmo())
 		{
 			Sfx.I.Play("empty");
-			GameState.I.Say("Blaster empty! Grab a blaster charge pack.");
+			GameState.I.Say("Out of charge! Look for blaster cells.");
 			return;
 		}
-		var aim = AimDirection();
-		FaceDirection(aim);
-		_aimT = 0.4f;
-		var origin = GlobalPosition + new Vector3(0, 1.05f + (Pogo ? 0.45f : 0f), 0) + new Vector3(aim.X, 0, aim.Z).Normalized() * 0.6f;
-		Level.SpawnShot(origin, aim * ShotSpeed, true, true);
+		ShootT = 0.25f;
+		var dirV = AimUp ? Vector2.Up : new Vector2(Facing, 0);
+		var origin = GlobalPosition + (AimUp ? new Vector2(Facing * 10f, -118f) : new Vector2(Facing * 46f, -58f));
+		Level.SpawnShot(origin, dirV * ShotSpeed, true, true);
 		Sfx.I.Play("shoot");
 	}
 
-	public Vector3 Facing()
+	void CheckEnemies()
 	{
-		float y = _model.Rotation.Y;
-		return new Vector3(-Mathf.Sin(y), 0f, -Mathf.Cos(y));
-	}
-
-	public void FaceTowards(Vector3 p) => FaceDirection(p - GlobalPosition);
-
-	void FaceDirection(Vector3 d)
-	{
-		var r = _model.Rotation;
-		r.Y = Mathf.Atan2(-d.X, -d.Z);
-		_model.Rotation = r;
-	}
-
-	Vector3 AimDirection()
-	{
-		var fwd = Facing();
-		var origin = GlobalPosition + new Vector3(0, 1.1f, 0);
-		IEnemy best = null;
-		float bestScore = Mathf.Cos(Mathf.DegToRad(30f));
-		foreach (var n in GetTree().GetNodesInGroup("enemy"))
+		if (Invuln > 0f)
+			return;
+		var me = Hitbox;
+		for (int i = 0; i < Level.Enemies.Count; i++)
 		{
-			if (n is not IEnemy e || !e.Alive())
+			var node = Level.Enemies[i];
+			if (!IsInstanceValid(node))
 				continue;
-			var to = e.AimPoint() - origin;
-			float d = to.Length();
-			if (d > 32f || d < 0.1f)
+			var e = (IEnemy)node;
+			if (!e.Alive() || !me.Intersects(e.Hitbox()))
 				continue;
-			float s = new Vector3(to.X, 0, to.Z).Normalized().Dot(fwd);
-			if (s > bestScore)
+			var box = e.Hitbox();
+			bool fromAbove = Velocity.Y > 0f && me.End.Y < box.Position.Y + 26f;
+			switch (node)
 			{
-				bestScore = s;
-				best = e;
+				case Glorb g:
+					if (fromAbove)
+					{
+						if (g.State == Glorb.Roam)
+							Level.Request("stomp", i);
+						g.StompFeedback();
+						Bounce();
+					}
+					else if (g.State == Glorb.Roam && _bumpCd <= 0f)
+					{
+						// Glorbs are harmless, but pushy.
+						_bumpCd = 0.35f;
+						float side = Mathf.Sign(GlobalPosition.X - g.GlobalPosition.X);
+						Velocity = new Vector2((side == 0f ? 1f : side) * 620f, Mathf.Min(Velocity.Y, -260f));
+						Sfx.I.Play("boing", -6f);
+					}
+					break;
+				case Klanker k:
+					if (fromAbove)
+					{
+						k.BonkFeedback();
+						Bounce();
+					}
+					else
+					{
+						Die(false, "klanker");
+					}
+					break;
+				default:
+					Die(false, "drone");
+					break;
 			}
 		}
-		return best != null ? (best.AimPoint() - origin).Normalized() : fwd;
 	}
 
-	public void Knockback(Vector3 v)
+	void Bounce()
 	{
-		if (Dead || Boarded)
-			return;
-		Velocity = v;
-		_ctrlLock = 0.35f;
+		bool super = Input.IsActionPressed("jump") && ControlsEnabled;
+		Velocity = new Vector2(Velocity.X, -(Pogo ? (super ? SuperPogoVel : PogoVel) : 820f));
+		Compress = 1f;
 	}
 
-	public void HitByShot()
-	{
-		if (IsLocal)
-			Die(false, "shot");
-	}
+	public void HitByShot() => Die(false, "shot");
 
 	public void Die(bool force = false, string reason = "hit")
 	{
-		if (!IsLocal || Dead || Boarded || (Invuln > 0f && !force))
+		if (Dead || Boarded || (!force && Invuln > 0f))
 			return;
-		GD.Print($"Player {PeerId} died ({reason}) at {GlobalPosition.Snapped(Vector3.One * 0.1f)}");
 		Dead = true;
-		Pogo = false;
-		_deathT = 0f;
-		_deathReported = false;
-		_deathVel = new Vector3((float)GD.RandRange(-2.0, 2.0), 9f, (float)GD.RandRange(-2.0, 2.0));
-		Velocity = Vector3.Zero;
-		CollisionLayer = 0;
+		_diedSent = false;
+		_deadT = 0f;
+		_deathVel = new Vector2(-Facing * 160f, -1000f);
+		Velocity = Vector2.Zero;
+		CollisionMask = 0;
 		Sfx.I.Play("death");
+		if (IsLocal)
+			GameState.I.Say(reason switch
+			{
+				"fell" => "Watch your step!",
+				"spikes" => "Ouch! Crystal spikes!",
+				"acid" => "Acid! Not a good swimming pool.",
+				_ => "Zapped!",
+			});
 	}
 
 	void DeathProcess(float delta)
 	{
-		_deathT += delta;
-		AnimateDeath(delta);
-		if (_deathT > 1.6f && !_deathReported)
+		// Classic exit: fly up and off the screen.
+		_deadT += delta;
+		_deathVel.Y += Gravity * 0.6f * delta;
+		GlobalPosition += _deathVel * delta;
+		if (_deadT > 1.6f && !_diedSent)
 		{
-			_deathReported = true;
+			_diedSent = true;
 			EmitSignal(SignalName.Died);
 		}
 	}
 
-	void AnimateDeath(float delta)
+	public void Respawn(Vector2 pos)
 	{
-		_model.Visible = true;
-		_model.Position += _deathVel * delta;
-		_deathVel.Y -= 20f * delta;
-		var r = _model.Rotation;
-		r.Z += 9f * delta;
-		r.X += 4f * delta;
-		_model.Rotation = r;
-	}
-
-	public void Respawn(Vector3 pos)
-	{
-		GlobalPosition = pos;
-		Velocity = Vector3.Zero;
 		Dead = false;
-		CollisionLayer = 2;
-		ResetModelPose();
-		Invuln = 2f;
-		Rig?.Snap();
+		Pogo = false;
+		GlobalPosition = pos;
+		Velocity = Vector2.Zero;
+		Invuln = 2.2f;
+		CollisionMask = Kit.WorldLayer | Kit.LedgeLayer;
+		_art.Rotation = 0f;
 	}
 
 	public void Board()
 	{
 		Boarded = true;
-		ControlsEnabled = false;
 		Visible = false;
-		CollisionLayer = 0;
-	}
-
-	void ResetModelPose()
-	{
-		_model.Position = Vector3.Zero;
-		_model.Rotation = new Vector3(0, _model.Rotation.Y, 0);
-		_model.Visible = true;
 	}
 
 	// --- networking ----------------------------------------------------------------
 
 	Godot.Collections.Array NetState() => new()
 	{
-		GlobalPosition, _model.Rotation.Y, Pogo, Dead, new Vector2(Velocity.X, Velocity.Z).Length(),
-		_onFloor, _aimT > 0f, Boarded || !Visible,
+		GlobalPosition, Velocity, Facing, Pogo, Dead, OnFloorNow, ShootT > 0f, AimUp, Boarded || !Visible, Invuln > 0f,
 	};
 
 	public void ApplyNetState(Godot.Collections.Array s)
 	{
-		_netPos = s[0].AsVector3();
-		_netYaw = s[1].AsSingle();
-		Pogo = s[2].AsBool();
+		_netPos = s[0].AsVector2();
+		_netVel = s[1].AsVector2();
+		Facing = s[2].AsInt32();
+		bool pogo = s[3].AsBool();
+		if (pogo && !Pogo)
+			Compress = 1f;
+		Pogo = pogo;
 		bool wasDead = Dead;
-		Dead = s[3].AsBool();
-		_netHSpeed = s[4].AsSingle();
-		_onFloor = s[5].AsBool();
-		_netAim = s[6].AsBool();
-		Visible = !s[7].AsBool();
-		if (Dead && !wasDead)
+		Dead = s[4].AsBool();
+		bool floor = s[5].AsBool();
+		if (Pogo && floor && !OnFloorNow)
+			Compress = 1f;
+		OnFloorNow = floor;
+		if (s[6].AsBool())
+			ShootT = 0.25f;
+		AimUp = s[7].AsBool();
+		Visible = !s[8].AsBool();
+		Invuln = s[9].AsBool() ? 1f : 0f;
+		if (wasDead && !Dead)
 		{
-			_deathVel = new Vector3(0, 9f, 0);
-		}
-		else if (wasDead && !Dead)
-		{
-			ResetModelPose();
 			GlobalPosition = _netPos;
+			_art.Rotation = 0f;
 		}
 	}
 
 	void PuppetProcess(float delta)
 	{
-		GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 8f
+		// Extrapolate a little with the sent velocity, then ease toward it.
+		_netPos += _netVel * delta;
+		GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 300f
 			? _netPos
-			: GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-16f * delta));
-		if (Dead)
-		{
-			AnimateDeath(delta);
-			return;
-		}
-		var r = _model.Rotation;
-		r.Y = Mathf.LerpAngle(r.Y, _netYaw, 1f - Mathf.Exp(-16f * delta));
-		_model.Rotation = r;
-		float vy = (GlobalPosition.Y - _puppetPrevY) / Mathf.Max(delta, 0.001f);
-		_puppetPrevY = GlobalPosition.Y;
-		Animate(delta, _netHSpeed, vy, _onFloor, _netAim);
+			: GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-18f * delta));
+		Velocity = _netVel;
+		ShootT = Mathf.Max(ShootT - delta, 0f);
+		Compress = Mathf.MoveToward(Compress, 0f, delta * 5f);
 	}
 
-	// --- visuals ---------------------------------------------------------------------
-
-	void Animate(float delta, float hspeed, float vy, bool onFloor, bool aiming)
+	public override void _Process(double delta)
 	{
+		_art.Scale = new Vector2(Facing * 1.1f, 1.1f);
+		if (_tag != null)
+			_tag.Visible = Visible && !Dead;
+	}
+}
+
+/// <summary>Draws the hero in code: bubble helmet, jumpsuit in the player's colour, jetpack, blaster and pogo stick.</summary>
+public partial class HeroArt : Node2D
+{
+	public Player Hero;
+
+	float _t;
+	float _run;
+	float _blinkT = 2f;
+	float _ant;
+	float _antVel;
+	float _flash;
+
+	public override void _Process(double deltaD)
+	{
+		float delta = (float)deltaD;
+		var p = Hero;
 		_t += delta;
-		_squash = Mathf.MoveToward(_squash, 0f, delta * 4f);
-		_pogoStick.Visible = Pogo;
-		float k = 1f - Mathf.Exp(-14f * delta);
-		float amt = Mathf.Clamp(hspeed / WalkSpeed, 0f, 1f);
+		float speed = Mathf.Abs(p.Velocity.X);
+		if (p.OnFloorNow && !p.Pogo)
+			_run += delta * speed * 0.034f;
+		_blinkT -= delta;
+		if (_blinkT < -0.12f)
+			_blinkT = (float)GD.RandRange(1.5, 4.0);
+		// Springy antenna that lags behind movement.
+		float target = -p.Velocity.X * 0.0009f * p.Facing + p.Velocity.Y * 0.0004f;
+		_antVel += ((target - _ant) * 160f - _antVel * 9f) * delta;
+		_ant += _antVel * delta;
+		if (p.Dead)
+			Rotation += delta * 9f * -p.Facing;
+		_flash = p.Invuln > 0f && !p.Dead ? _flash + delta : 0f;
+		Modulate = _flash > 0f && Mathf.PosMod(_flash, 0.16f) < 0.07f ? new Color(1, 1, 1, 0.35f) : Colors.White;
+		QueueRedraw();
+	}
 
-		// Landing squash: a hard downward speed that suddenly stops.
-		if (onFloor && _prevVy < -6f && !Pogo)
-			_land = Mathf.Clamp(-_prevVy / 18f, 0.3f, 1f);
-		_prevVy = onFloor ? 0f : vy;
-		_land = Mathf.MoveToward(_land, 0f, delta * 5f);
+	public override void _Draw()
+	{
+		var p = Hero;
+		var suit = Player.SuitColors[p.ColorIndex % Player.SuitColors.Length];
+		var suitDark = suit.Darkened(0.35f);
+		var boot = new Color(0.25f, 0.22f, 0.3f);
+		var glove = new Color(0.92f, 0.92f, 0.95f);
+		bool air = !p.OnFloorNow;
+		bool pogo = p.Pogo;
+		float vy = p.Velocity.Y;
+		float runAmt = Mathf.Clamp(Mathf.Abs(p.Velocity.X) / Player.WalkSpeed, 0f, 1f);
 
-		float legL, legR, shinL, shinR, armL, armR, foreL, foreR, lean, bodyY = 0f;
-		if (Pogo)
+		// --- pose ---
+		float lift = pogo ? 26f - p.Compress * 10f : 0f;
+		Vector2 footB, footF;
+		float hipY;
+		if (p.Dead)
 		{
-			bodyY = 0.55f - _squash * 0.2f;
-			_spring.Scale = new Vector3(1f, 1f - _squash * 0.5f, 1f);
-			legL = legR = 0.35f + _squash * 0.4f;
-			shinL = shinR = -0.55f - _squash * 0.6f;
-			armL = armR = 0.75f;
-			foreL = foreR = 0.6f;
-			lean = -0.08f;
+			footB = new Vector2(-12, -6);
+			footF = new Vector2(14, -14);
+			hipY = -40f;
 		}
-		else if (onFloor)
+		else if (pogo)
 		{
-			_walkPhase += hspeed * delta * 1.7f;
-			float s = Mathf.Sin(_walkPhase);
-			float swing = s * amt * 0.85f;
-			legL = swing;
-			legR = -swing;
-			// bend the knee of whichever leg is swinging through
-			shinL = -(0.1f + Mathf.Max(0f, Mathf.Cos(_walkPhase)) * 1.1f) * amt;
-			shinR = -(0.1f + Mathf.Max(0f, -Mathf.Cos(_walkPhase)) * 1.1f) * amt;
-			armL = -swing * 0.75f;
-			armR = swing * 0.75f;
-			foreL = foreR = 0.25f + 0.35f * amt;
-			lean = -0.14f * amt;
-			bodyY = Mathf.Abs(Mathf.Cos(_walkPhase)) * 0.07f * amt + Mathf.Sin(_t * 2.2f) * 0.008f * (1f - amt);
+			footB = new Vector2(-6, -lift);
+			footF = new Vector2(10, -lift);
+			hipY = -lift - 32f + p.Compress * 6f;
+		}
+		else if (air)
+		{
+			footB = new Vector2(-10, -4);
+			footF = new Vector2(12, vy < 0 ? -18 : -10);
+			hipY = -40f;
 		}
 		else
 		{
-			// rising: tuck one knee; falling: arms up and legs reaching for the ground
-			bool rising = vy > 0f;
-			legL = rising ? 1.0f : 0.35f;
-			legR = rising ? -0.35f : 0.1f;
-			shinL = rising ? -1.3f : -0.35f;
-			shinR = rising ? -0.5f : -0.2f;
-			armL = rising ? 2.6f : 1.9f;
-			armR = rising ? 0.4f : 1.4f;
-			foreL = 0.3f;
-			foreR = 0.5f;
-			lean = rising ? -0.1f : 0.06f;
+			float s = Mathf.Sin(_run) * runAmt;
+			float c = Mathf.Cos(_run) * runAmt;
+			footB = new Vector2(-s * 16f - 2f, -Mathf.Max(0f, c) * 12f);
+			footF = new Vector2(s * 16f + 4f, -Mathf.Max(0f, -c) * 12f);
+			hipY = -40f + Mathf.Abs(Mathf.Sin(_run)) * runAmt * 3f + Mathf.Sin(_t * 2.2f) * (1f - runAmt) * 0.8f;
 		}
-		if (aiming)
+		var hip = new Vector2(0, hipY);
+		var chest = new Vector2(2, hipY - 22f);
+		var head = new Vector2(4, hipY - 44f);
+		float lean = air || pogo ? 0f : runAmt * 4f;
+		chest.X += lean;
+		head.X += lean * 1.4f;
+
+		// --- pogo stick (behind the near leg) ---
+		if (pogo)
 		{
-			armR = 1.55f;
-			foreR = 0f;
+			float tipY = 0f;
+			float springTop = -lift + 2f;
+			var shaftX = 8f;
+			Kit.Capsule(this, new Vector2(shaftX, hipY - 34f), new Vector2(shaftX, springTop - 4f), 3.5f, new Color(0.75f, 0.77f, 0.8f), 2.5f);
+			// Spring coil.
+			int coils = 5;
+			for (int i = 0; i < coils; i++)
+			{
+				float y0 = Mathf.Lerp(springTop, tipY - 8f, i / (float)coils);
+				float y1 = Mathf.Lerp(springTop, tipY - 8f, (i + 0.5f) / coils);
+				DrawLine(new Vector2(shaftX - 7, y0), new Vector2(shaftX + 7, y1), Kit.Ink, 4f, true);
+				DrawLine(new Vector2(shaftX - 7, y0), new Vector2(shaftX + 7, y1), new Color(0.85f, 0.85f, 0.9f), 2f, true);
+			}
+			Kit.RoundRect(this, new Rect2(shaftX - 4, tipY - 9, 8, 10), 3f, new Color(0.15f, 0.15f, 0.15f), 2f);
+			Kit.RoundRect(this, new Rect2(shaftX - 16, -lift - 1, 32, 6), 2f, new Color(0.55f, 0.57f, 0.6f), 2f);
+			Kit.Capsule(this, new Vector2(shaftX - 12, hipY - 34f), new Vector2(shaftX + 12, hipY - 34f), 3.5f, new Color(0.2f, 0.2f, 0.22f), 2f);
 		}
-		bodyY -= _land * 0.18f;
-		_body.Position = new Vector3(0, Mathf.Lerp(_body.Position.Y, bodyY, k), 0);
-		var br = _body.Rotation;
-		br.X = Mathf.Lerp(br.X, lean, k);
-		_body.Rotation = br;
-		_model.Scale = new Vector3(1f + _land * 0.12f, 1f - _land * 0.16f, 1f + _land * 0.12f);
-		_torso.Scale = new Vector3(1f, 1f + Mathf.Sin(_t * 2.2f) * 0.015f, 1f);
-		SwingX(_legL, legL, k);
-		SwingX(_legR, legR, k);
-		SwingX(_shinL, shinL, k);
-		SwingX(_shinR, shinR, k);
-		SwingX(_armL, armL, k);
-		SwingX(_armR, armR, k);
-		SwingX(_foreL, foreL, k);
-		SwingX(_foreR, foreR, k);
-		var hr = _head.Rotation;
-		hr.X = Mathf.Lerp(hr.X, -lean * 0.6f + (onFloor ? 0f : 0.12f), k);
-		hr.Z = Mathf.Lerp(hr.Z, Mathf.Sin(_walkPhase * 0.5f) * 0.05f * amt, k);
-		_head.Rotation = hr;
 
-		// Springy antenna, kicked by vertical motion.
-		float target = Mathf.Clamp(-vy * 0.04f, -0.6f, 0.6f) + amt * 0.25f;
-		_antVel += ((target - _antAng) * 140f - _antVel * 7f) * delta;
-		_antAng += _antVel * delta;
-		_antenna.Rotation = new Vector3(_antAng, 0, 0);
+		// --- far arm, far leg, jetpack ---
+		var shoulderB = chest + new Vector2(-4, -6);
+		var handB = pogo ? new Vector2(-2, hipY - 34f) : hip + new Vector2(-6 - Mathf.Sin(_run) * runAmt * 10f, 2f);
+		if (air && !pogo && !p.Dead)
+			handB = shoulderB + new Vector2(-16, -12);
+		Limb(shoulderB, handB, 13f, 13f, 5.5f, suitDark, glove, -1f);
+		Limb(hip + new Vector2(-4, 0), footB, 18f, 18f, 7f, suitDark, null, 1f);
+		Boot(footB, boot.Darkened(0.2f));
 
-		// Blink every few seconds.
-		_blinkT -= delta;
-		if (_blinkT < -0.12f)
-			_blinkT = (float)GD.RandRange(2.0, 4.5);
-		_eyes.Scale = new Vector3(1f, _blinkT < 0f ? 0.1f : 1f, 1f);
+		var pack = new Rect2(chest.X - 26, chest.Y - 10, 13, 26);
+		Kit.RoundRect(this, pack, 4f, new Color(0.62f, 0.64f, 0.7f), 2.5f);
+		DrawRect(new Rect2(pack.Position.X + 3, pack.Position.Y + 5, 7, 3), new Color(1f, 0.55f, 0.15f));
+		if (air && !p.Dead && vy < 200f)
+		{
+			float f = 10f + Mathf.Sin(_t * 40f) * 4f;
+			var fp = new[] { new Vector2(pack.Position.X + 2, pack.End.Y), new Vector2(pack.Position.X + 6.5f, pack.End.Y + f + 8), new Vector2(pack.End.X - 2, pack.End.Y) };
+			DrawColoredPolygon(fp, new Color(1f, 0.6f, 0.15f, 0.9f));
+			DrawColoredPolygon(new[] { fp[0] + new Vector2(2, 0), fp[1] - new Vector2(0, 7), fp[2] - new Vector2(2, 0) }, new Color(1f, 0.95f, 0.6f));
+		}
 
-		// Jetpack puffs while airborne (not on the pogo stick).
-		bool jets = !onFloor && !Pogo;
-		_jetFlames.Visible = jets;
-		if (jets)
-			_jetFlames.Scale = new Vector3(1f, (float)GD.RandRange(0.7, 1.2) * (vy > 0f ? 1.3f : 0.7f), 1f);
+		// --- torso ---
+		var torso = new Rect2(chest.X - 14, chest.Y - 12, 28, hipY + 4 - (chest.Y - 12));
+		Kit.RoundRect(this, torso, 9f, suit, 3f);
+		DrawRect(new Rect2(torso.Position.X + 2, hipY - 6, torso.Size.X - 4, 6), new Color(0.22f, 0.18f, 0.22f));
+		DrawRect(new Rect2(chest.X + 2, hipY - 6, 7, 6), new Color(0.9f, 0.8f, 0.3f));
+		Kit.Circle(this, chest + new Vector2(5, 0), 5f, new Color(0.95f, 0.97f, 1f), 2f);
+		DrawCircle(chest + new Vector2(5, 0), 2.5f, suit.Lightened(0.2f));
+
+		// --- near leg ---
+		Limb(hip + new Vector2(4, 0), footF, 18f, 18f, 7.5f, suit, null, 1f);
+		Boot(footF, boot);
+
+		// --- head in its bubble helmet ---
+		DrawHead(head, p);
+
+		// --- near arm with the blaster ---
+		var shoulderF = chest + new Vector2(4, -6);
+		Vector2 handF;
+		float gunAngle = 0f;
+		bool showGun = p.ShootT > 0f || p.AimUp;
+		if (p.Dead)
+			handF = shoulderF + new Vector2(16, -16);
+		else if (p.AimUp && !pogo)
+		{
+			handF = shoulderF + new Vector2(6, -26);
+			gunAngle = -Mathf.Pi / 2f;
+		}
+		else if (showGun)
+			handF = shoulderF + new Vector2(24, 10);
+		else if (pogo)
+			handF = new Vector2(16, hipY - 34f);
+		else if (air)
+			handF = shoulderF + new Vector2(16, -14);
+		else
+			handF = hip + new Vector2(8 + Mathf.Sin(_run) * runAmt * 12f, 0f);
+		Limb(shoulderF, handF, 13f, 13f, 6f, suit, glove, -1f);
+		if (showGun && !p.Dead)
+			DrawGun(handF, gunAngle, p.ShootT);
 	}
 
-	static void SwingX(Node3D n, float target, float k)
+	void Limb(Vector2 a, Vector2 b, float l1, float l2, float r, Color c, Color? hand, float bend)
 	{
-		var r = n.Rotation;
-		r.X = Mathf.Lerp(r.X, target, k);
-		n.Rotation = r;
+		var j = Kit.Joint(a, b, l1, l2, bend);
+		Kit.Capsule(this, a, j, r, c, 2.5f);
+		Kit.Capsule(this, j, b, r * 0.92f, c, 2.5f);
+		DrawCircle(j, r * 0.9f, c);
+		if (hand is Color h)
+			Kit.Circle(this, b, r * 0.95f, h, 2.5f);
 	}
 
-	void BuildModel()
+	void Boot(Vector2 foot, Color c)
 	{
-		_model = new Node3D();
-		AddChild(_model);
-		var root = Kit.Pivot(_model);
-		root.Scale = Vector3.One * 0.85f;
-		_body = Kit.Pivot(root);
-		var suitColor = SuitColors[ColorIndex % SuitColors.Length];
-		var suit = Kit.Col(suitColor, 0.5f);
-		var suitDark = Kit.Col(suitColor.Darkened(0.45f), 0.55f);
-		var white = Kit.Col(new Color(0.95f, 0.95f, 0.92f), 0.35f);
-		var dark = Kit.Col(new Color(0.17f, 0.18f, 0.22f), 0.45f, 0.4f);
-		var skin = Kit.Col(new Color(0.96f, 0.76f, 0.6f), 0.7f);
-		var hair = Kit.Col(new Color(0.35f, 0.2f, 0.12f), 0.8f);
-		var metal = Kit.Col(new Color(0.72f, 0.74f, 0.8f), 0.25f, 0.9f);
-		var core = Kit.Glow(new Color(0.25f, 0.9f, 1f), 3f);
-
-		// Torso: suit, chest plate with a glowing core, belt and pouches.
-		_torso = Kit.Pivot(_body, new Vector3(0, 0.78f, 0));
-		Kit.Mi(_torso, Kit.Cap(0.3f, 0.72f), suit, new Vector3(0, 0.32f, 0));
-		Kit.Mi(_torso, Kit.Sphere(0.2f), white, new Vector3(0, 0.38f, -0.22f), null, new Vector3(1.45f, 1.1f, 0.5f));
-		Kit.Mi(_torso, Kit.Sphere(0.065f), core, new Vector3(0, 0.38f, -0.32f));
-		Kit.Mi(_torso, Kit.Torus(0.06f, 0.09f), metal, new Vector3(0, 0.38f, -0.31f), new Vector3(Mathf.Pi / 2, 0, 0));
-		Kit.Mi(_torso, Kit.Cyl(0.315f, 0.31f, 0.11f, 20), dark, new Vector3(0, 0.03f, 0));
-		Kit.Mi(_torso, Kit.Box(new Vector3(0.14f, 0.1f, 0.05f)), Kit.Col(new Color(1f, 0.82f, 0.2f), 0.3f, 0.8f), new Vector3(0, 0.03f, -0.31f));
-		foreach (float sx in new[] { -1f, 1f })
-		{
-			Kit.Mi(_torso, Kit.Box(new Vector3(0.12f, 0.13f, 0.08f)), suitDark, new Vector3(sx * 0.24f, -0.02f, -0.2f), new Vector3(0, sx * 0.5f, 0));
-			Kit.Mi(_torso, Kit.Box(new Vector3(0.05f, 0.3f, 0.02f)), suitDark, new Vector3(sx * 0.13f, 0.42f, -0.27f));
-			// shoulder pads
-			Kit.Mi(_torso, Kit.Sphere(0.15f), white, new Vector3(sx * 0.33f, 0.6f, 0), null, new Vector3(1f, 0.72f, 1.05f));
-		}
-		// Jetpack: back plate, twin tanks, nozzles and (hidden) flames.
-		Kit.Mi(_torso, Kit.Box(new Vector3(0.44f, 0.5f, 0.14f)), dark, new Vector3(0, 0.36f, 0.3f));
-		_jetFlames = Kit.Pivot(_torso, new Vector3(0, -0.05f, 0.4f));
-		foreach (float sx in new[] { -0.13f, 0.13f })
-		{
-			Kit.Mi(_torso, Kit.Cap(0.1f, 0.5f), metal, new Vector3(sx, 0.38f, 0.4f));
-			Kit.Mi(_torso, Kit.Cyl(0.105f, 0.105f, 0.08f), suit, new Vector3(sx, 0.5f, 0.4f));
-			Kit.Mi(_torso, Kit.Cyl(0.06f, 0.09f, 0.1f), dark, new Vector3(sx, 0.1f, 0.4f));
-			var f = Kit.Mi(_jetFlames, Kit.Cyl(0.07f, 0f, 0.4f, 10), Kit.Glow(new Color(1f, 0.6f, 0.2f), 5f), new Vector3(sx, -0.15f, 0));
-			f.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-		}
-		_jetFlames.Visible = false;
-		Kit.Mi(_torso, Kit.Torus(0.17f, 0.27f), white, new Vector3(0, 0.67f, 0));
-
-		// Head: big friendly face inside a glass bubble helmet.
-		_head = Kit.Pivot(_body, new Vector3(0, 1.47f, 0));
-		Kit.Mi(_head, Kit.Sphere(0.27f), skin, new Vector3(0, 0.2f, 0));
-		Kit.Mi(_head, Kit.Sphere(0.285f), hair, new Vector3(0, 0.27f, 0.05f), null, new Vector3(1f, 0.8f, 1f));
-		for (int i = 0; i < 3; i++) // fringe
-			Kit.Mi(_head, Kit.Sphere(0.09f), hair, new Vector3(-0.1f + i * 0.1f, 0.38f, -0.18f), null, new Vector3(1f, 0.8f, 0.9f));
-		foreach (float sx in new[] { -1f, 1f })
-			Kit.Mi(_head, Kit.Sphere(0.06f), skin, new Vector3(sx * 0.27f, 0.19f, 0.02f), null, new Vector3(0.5f, 1f, 0.8f)); // ears
-		_eyes = Kit.Pivot(_head, new Vector3(0, 0.21f, 0));
-		var eyeWhite = Kit.Col(Colors.White, 0.2f);
-		var pupil = Kit.Col(new Color(0.12f, 0.25f, 0.45f), 0.15f);
-		foreach (float sx in new[] { -1f, 1f })
-		{
-			Kit.Mi(_eyes, Kit.Sphere(0.065f), eyeWhite, new Vector3(sx * 0.095f, 0, -0.215f), null, new Vector3(1f, 1.25f, 0.6f));
-			Kit.Mi(_eyes, Kit.Sphere(0.038f), pupil, new Vector3(sx * 0.092f, -0.005f, -0.25f), null, new Vector3(1f, 1.2f, 0.6f));
-			Kit.Mi(_eyes, Kit.Sphere(0.012f), Kit.Glow(Colors.White, 1.5f), new Vector3(sx * 0.092f + 0.015f, 0.02f, -0.27f));
-			Kit.Mi(_head, Kit.Box(new Vector3(0.09f, 0.022f, 0.02f)), hair, new Vector3(sx * 0.1f, 0.31f, -0.235f), new Vector3(0, 0, -sx * 0.18f));
-			Kit.Mi(_head, Kit.Sphere(0.04f), Kit.Col(new Color(1f, 0.55f, 0.55f), 0.8f), new Vector3(sx * 0.16f, 0.12f, -0.2f), null, new Vector3(1f, 0.6f, 0.4f));
-		}
-		Kit.Mi(_head, Kit.Sphere(0.035f), skin, new Vector3(0, 0.15f, -0.27f));
-		Kit.Mi(_head, Kit.Torus(0.035f, 0.05f), Kit.Col(new Color(0.55f, 0.15f, 0.15f)), new Vector3(0, 0.07f, -0.235f), new Vector3(Mathf.Pi / 2, 0, 0), new Vector3(1.3f, 1f, 0.5f));
-		var helmet = Kit.Mi(_head, Kit.Sphere(0.4f), Kit.Glass(new Color(0.6f, 0.9f, 1f, 0.16f)), new Vector3(0, 0.2f, 0));
-		helmet.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-		Kit.Mi(_head, Kit.Torus(0.3f, 0.4f), white, new Vector3(0, -0.07f, 0), null, new Vector3(1f, 1.4f, 1f));
-		// side transmitter with a springy antenna
-		Kit.Mi(_head, Kit.Cyl(0.07f, 0.07f, 0.08f), suit, new Vector3(0.39f, 0.2f, 0), new Vector3(0, 0, Mathf.Pi / 2));
-		_antenna = Kit.Pivot(_head, new Vector3(0.4f, 0.24f, 0.02f));
-		Kit.Mi(_antenna, Kit.Cyl(0.012f, 0.016f, 0.4f), metal, new Vector3(0, 0.2f, 0));
-		Kit.Mi(_antenna, Kit.Sphere(0.045f), Kit.Glow(new Color(1f, 0.25f, 0.2f), 4f), new Vector3(0, 0.42f, 0));
-
-		// Arms with elbows, white gloves; the right hand holds the blaster.
-		_armL = Arm(_body, -1f, suit, white, out _foreL);
-		_armR = Arm(_body, 1f, suit, white, out _foreR);
-		var gun = Kit.Pivot(_foreR, new Vector3(0, -0.34f, -0.05f));
-		Kit.Mi(gun, Kit.Box(new Vector3(0.08f, 0.1f, 0.12f)), dark, new Vector3(0, 0.02f, 0.02f));
-		Kit.Mi(gun, Kit.Cyl(0.055f, 0.055f, 0.26f, 12), Kit.Col(new Color(0.1f, 0.7f, 0.65f), 0.3f, 0.4f), new Vector3(0, -0.12f, -0.02f));
-		Kit.Mi(gun, Kit.Torus(0.05f, 0.075f), metal, new Vector3(0, -0.2f, -0.02f));
-		Kit.Mi(gun, Kit.Sphere(0.045f), Kit.Glow(new Color(0.3f, 1f, 1f), 3f), new Vector3(0, -0.27f, -0.02f));
-
-		// Legs with knees and chunky boots.
-		_legL = Leg(_body, -1f, suit, suitDark, dark, white, out _shinL);
-		_legR = Leg(_body, 1f, suit, suitDark, dark, white, out _shinR);
-
-		// Pogo stick, shown only in pogo mode.
-		_pogoStick = Kit.Pivot(root);
-		Kit.Mi(_pogoStick, Kit.Cyl(0.035f, 0.035f, 1.3f), metal, new Vector3(0, 0.85f, -0.32f));
-		Kit.Mi(_pogoStick, Kit.Cyl(0.03f, 0.03f, 0.65f), metal, new Vector3(0, 1.5f, -0.32f), new Vector3(0, 0, Mathf.Pi / 2));
-		foreach (float sx in new[] { -0.28f, 0.28f })
-			Kit.Mi(_pogoStick, Kit.Cyl(0.045f, 0.045f, 0.14f), dark, new Vector3(sx, 1.5f, -0.32f), new Vector3(0, 0, Mathf.Pi / 2));
-		Kit.Mi(_pogoStick, Kit.Box(new Vector3(0.62f, 0.05f, 0.3f)), dark, new Vector3(0, 0.52f, -0.12f));
-		_spring = Kit.Pivot(_pogoStick, new Vector3(0, 0.08f, -0.32f));
-		for (int i = 0; i < 6; i++)
-			Kit.Mi(_spring, Kit.Torus(0.04f, 0.075f), Kit.Col(new Color(0.9f, 0.2f, 0.2f), 0.3f, 0.6f), new Vector3(0, 0.05f + i * 0.07f, 0));
-		Kit.Mi(_pogoStick, Kit.Cyl(0.06f, 0.07f, 0.12f), dark, new Vector3(0, 0.06f, -0.32f));
-		_pogoStick.Visible = false;
+		Kit.Ellipse(this, foot + new Vector2(4, -5), new Vector2(11, 6.5f), c, 2.5f);
+		DrawRect(new Rect2(foot.X - 6, foot.Y - 2, 21, 3), new Color(0.9f, 0.9f, 0.92f));
 	}
 
-	static Node3D Arm(Node3D parent, float side, Material suit, Material glove, out Node3D fore)
+	void DrawGun(Vector2 hand, float angle, float shootT)
 	{
-		var shoulder = Kit.Pivot(parent, new Vector3(side * 0.37f, 1.37f, 0));
-		Kit.Mi(shoulder, Kit.Cap(0.085f, 0.3f), suit, new Vector3(0, -0.13f, 0));
-		fore = Kit.Pivot(shoulder, new Vector3(0, -0.27f, 0));
-		Kit.Mi(fore, Kit.Cap(0.08f, 0.26f), suit, new Vector3(0, -0.11f, 0));
-		Kit.Mi(fore, Kit.Cyl(0.1f, 0.09f, 0.08f), glove, new Vector3(0, -0.2f, 0));
-		Kit.Mi(fore, Kit.Sphere(0.095f), glove, new Vector3(0, -0.29f, 0), null, new Vector3(1f, 1.1f, 0.9f));
-		return shoulder;
+		var xf = new Transform2D(angle, hand);
+		Vector2 P(float x, float y) => xf * new Vector2(x, y);
+		Kit.Poly(this, new[] { P(-4, -6), P(18, -6), P(18, 4), P(4, 4), P(2, 12), P(-5, 12) }, new Color(0.85f, 0.2f, 0.18f), 2.5f);
+		Kit.Poly(this, new[] { P(18, -4), P(28, -3), P(28, 2), P(18, 3) }, new Color(0.75f, 0.78f, 0.82f), 2f);
+		DrawCircle(P(30, -0.5f), 3f, new Color(0.5f, 1f, 1f));
+		if (shootT > 0.12f)
+			DrawCircle(P(32, -0.5f), 9f * (shootT - 0.1f) / 0.15f, new Color(0.6f, 1f, 1f, 0.8f));
 	}
 
-	static Node3D Leg(Node3D parent, float side, Material suit, Material pad, Material sole, Material boot, out Node3D shin)
+	void DrawHead(Vector2 c, Player p)
 	{
-		var hip = Kit.Pivot(parent, new Vector3(side * 0.15f, 0.8f, 0));
-		Kit.Mi(hip, Kit.Cap(0.12f, 0.4f), suit, new Vector3(0, -0.18f, 0));
-		shin = Kit.Pivot(hip, new Vector3(0, -0.38f, 0));
-		Kit.Mi(shin, Kit.Sphere(0.085f), pad, new Vector3(0, 0, -0.06f), null, new Vector3(1f, 1f, 0.7f));
-		Kit.Mi(shin, Kit.Cap(0.11f, 0.32f), suit, new Vector3(0, -0.15f, 0));
-		Kit.Mi(shin, Kit.Cyl(0.13f, 0.12f, 0.12f), boot, new Vector3(0, -0.27f, 0));
-		Kit.Mi(shin, Kit.Sphere(0.13f), boot, new Vector3(0, -0.36f, -0.06f), null, new Vector3(1f, 0.7f, 1.5f));
-		Kit.Mi(shin, Kit.Box(new Vector3(0.22f, 0.05f, 0.38f)), sole, new Vector3(0, -0.42f, -0.06f));
-		return hip;
+		var skin = new Color(1f, 0.8f, 0.66f);
+		// Antenna on a spring.
+		var baseP = c + new Vector2(-6, -24);
+		float sway = _ant + Mathf.Sin(_t * 3f) * 0.05f;
+		var tip = baseP + new Vector2(0, -20).Rotated(sway - 0.2f);
+		var mid = baseP + new Vector2(0, -10).Rotated(sway * 0.5f - 0.1f);
+		DrawPolyline(new[] { baseP, mid, tip }, Kit.Ink, 4.5f, true);
+		DrawPolyline(new[] { baseP, mid, tip }, new Color(0.75f, 0.77f, 0.8f), 2f, true);
+		Kit.Circle(this, tip, 4.5f, new Color(1f, 0.3f, 0.25f), 2f);
+		DrawCircle(tip + new Vector2(-1.5f, -1.5f), 1.5f, new Color(1, 1, 1, 0.8f));
+
+		// Collar and face.
+		Kit.Ellipse(this, c + new Vector2(-1, 21), new Vector2(15, 6), new Color(0.7f, 0.72f, 0.78f), 2.5f);
+		Kit.Circle(this, c + new Vector2(2, 1), 15f, skin, 2.5f);
+		// Hair tuft.
+		Kit.Poly(this, new[] { c + new Vector2(-13, -4), c + new Vector2(-9, -15), c + new Vector2(2, -17), c + new Vector2(14, -10), c + new Vector2(6, -9), c + new Vector2(0, -6), c + new Vector2(-6, -8) },
+			new Color(0.55f, 0.32f, 0.16f), 1.5f);
+		DrawCircle(c + new Vector2(12, 6), 3.5f, new Color(1f, 0.5f, 0.45f, 0.45f));
+		if (p.Dead)
+		{
+			foreach (var e in new[] { c + new Vector2(5, -1), c + new Vector2(13, -1) })
+			{
+				DrawLine(e - new Vector2(3, 3), e + new Vector2(3, 3), Kit.Ink, 2.5f, true);
+				DrawLine(e - new Vector2(3, -3), e + new Vector2(3, -3), Kit.Ink, 2.5f, true);
+			}
+			Kit.Circle(this, c + new Vector2(10, 9), 3.5f, new Color(0.35f, 0.1f, 0.1f), 1.5f);
+		}
+		else
+		{
+			bool blink = _blinkT < 0f;
+			float look = p.AimUp ? -2f : 0f;
+			foreach (var e in new[] { c + new Vector2(5, -1), c + new Vector2(13, -1) })
+			{
+				if (blink)
+				{
+					DrawLine(e - new Vector2(3.5f, 0), e + new Vector2(3.5f, 0), Kit.Ink, 2.5f, true);
+					continue;
+				}
+				Kit.Ellipse(this, e, new Vector2(3.6f, 4.6f), Colors.White, 1.5f);
+				DrawCircle(e + new Vector2(1.2f, look + 0.5f), 2.2f, new Color(0.15f, 0.35f, 0.7f));
+				DrawCircle(e + new Vector2(1.2f, look + 0.5f), 1f, Kit.Ink);
+			}
+			// Grin.
+			DrawArc(c + new Vector2(10, 5), 5.5f, 0.3f, Mathf.Pi - 0.5f, 10, Kit.Ink, 2.2f, true);
+		}
+
+		// Glass bubble with a highlight.
+		DrawCircle(c, 25f, new Color(0.65f, 0.9f, 1f, 0.16f), true, -1f, true);
+		DrawArc(c, 25f, 0, Mathf.Tau, 48, Kit.Ink, 3.5f, true);
+		DrawArc(c, 23.5f, 0, Mathf.Tau, 48, new Color(0.85f, 0.97f, 1f, 0.8f), 1.5f, true);
+		DrawArc(c, 19f, -2.7f, -1.7f, 12, new Color(1, 1, 1, 0.85f), 3.5f, true);
+		DrawCircle(c + new Vector2(-12, -12), 2.2f, new Color(1, 1, 1, 0.9f));
 	}
 }

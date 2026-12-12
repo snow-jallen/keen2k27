@@ -11,7 +11,9 @@ public interface IEnemy
 	int Idx { get; }
 	Level Level { get; }
 	bool Alive();
-	Vector3 AimPoint();
+
+	/// <summary>World-space box used for touching players and blaster bolts.</summary>
+	Rect2 Hitbox();
 
 	/// <summary>Host only: hit by a blaster bolt.</summary>
 	void ApplyHit();

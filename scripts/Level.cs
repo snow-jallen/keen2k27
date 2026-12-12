@@ -4,53 +4,76 @@ using Godot;
 namespace PogoPatrol;
 
 /// <summary>
-/// Builds the canyon level and acts as the network hub: every gameplay RPC goes
-/// through this node, which has the same path (/root/Main/Level) on every peer.
+/// Builds the side-scrolling level and acts as the network hub: every gameplay RPC
+/// goes through this node, which has the same path (/root/Main/Level) on every peer.
 /// The host is authoritative for enemies, pickups, doors, score and lives.
 /// </summary>
-public partial class Level : Node3D
+public partial class Level : Node2D
 {
 	[Signal] public delegate void WonEventHandler();
 	[Signal] public delegate void LostEventHandler();
 
-	public static readonly Vector3 Spawn = new(0, 0.2f, 2);
-	const string RockTex = "res://assets/textures/rock.png";
-	const string CliffTex = "res://assets/textures/cliff.png";
-	const string GroundTex = "res://assets/textures/ground.png";
-	const string MesaTex = "res://assets/textures/mesa.png";
-	const string RustTex = "res://assets/textures/rust.png";
-	const string SkyTex = "res://assets/textures/sky.png";
+	const int T = Kit.T;
 
+	static LevelMap _shared;
+	public static LevelMap SharedMap => _shared ??= new LevelMap();
+
+	public static Vector2 Spawn
+	{
+		get
+		{
+			foreach (var t in SharedMap.Things)
+				if (t.Kind == 'P')
+					return Feet(t.Cell);
+			return new Vector2(4 * T, 22 * T);
+		}
+	}
+
+	public LevelMap Map => SharedMap;
 	public Player LocalPlayer;
 	public Rocket Rocket;
 	public readonly List<Pickup> Pickups = new();
-	public readonly List<Node3D> Enemies = new();
+	public readonly List<Node2D> Enemies = new();
 	public readonly List<Door> Doors = new();
 	public bool Ended;
 	public double ClockOffset;
 
-	Node3D _playersRoot;
-	readonly RandomNumberGenerator _rng = new();
-	Camera3D _titleCam;
-	Camera3D _cineCam;
+	Node2D _playersRoot;
+	Node2D _actors;
+	Camera2D _cam;
+	bool _title;
 	float _titleT;
 	bool _stateDirty;
 	float _enemyNetT;
 	bool _won;
+	readonly RandomNumberGenerator _rng = new();
+
+	static Vector2 Feet(Vector2I cell) => new((cell.X + 0.5f) * T, (cell.Y + 1) * T);
+	static Vector2 Center(Vector2I cell) => new((cell.X + 0.5f) * T, (cell.Y + 0.5f) * T);
 
 	public void Build(bool game)
 	{
+		_title = !game;
 		_rng.Seed = 2027;
-		BuildEnvironment();
-		BuildTerrain();
+		AddChild(new Backdrop { Name = "Backdrop" });
+		var depth = Terrain.ComputeDepth(Map);
+		for (int x0 = 0; x0 < LevelMap.W; x0 += 16)
+			AddChild(new Terrain { Map = Map, X0 = x0, X1 = Mathf.Min(x0 + 16, LevelMap.W), DepthMap = depth, Collide = x0 == 0 });
 		BuildDecor();
-		BuildEntities();
-		Rocket = new Rocket { Level = this, Position = new Vector3(11, 0, 6) };
-		var d = Spawn - Rocket.Position;
-		Rocket.Rotation = new Vector3(0, Mathf.Atan2(-d.X, -d.Z), 0);
-		AddChild(Rocket);
-		_playersRoot = new Node3D { Name = "Players" };
+		_actors = new Node2D { Name = "Actors" };
+		AddChild(_actors);
+		BuildThings();
+		_playersRoot = new Node2D { Name = "Players" };
 		AddChild(_playersRoot);
+		_cam = new Camera2D
+		{
+			LimitLeft = 0,
+			LimitTop = -3 * T,
+			LimitRight = LevelMap.W * T,
+			LimitBottom = LevelMap.H * T,
+		};
+		AddChild(_cam);
+		_cam.MakeCurrent();
 		if (game)
 		{
 			foreach (var id in Net.I.AllIds())
@@ -58,18 +81,17 @@ public partial class Level : Node3D
 			Multiplayer.PeerConnected += SpawnPlayer;
 			Multiplayer.PeerDisconnected += OnPeerDisconnected;
 			GameState.I.Changed += OnStateChanged;
+			_cam.GlobalPosition = Spawn + new Vector2(300, -150);
 		}
 		else
 		{
-			_titleCam = new Camera3D { Far = 700f };
-			AddChild(_titleCam);
-			_titleCam.Current = true;
+			_cam.GlobalPosition = new Vector2(12 * T, 17 * T);
 		}
 	}
 
 	public override void _ExitTree()
 	{
-		if (_titleCam != null)
+		if (_title)
 			return; // the title-screen level never subscribed
 		Multiplayer.PeerConnected -= SpawnPlayer;
 		Multiplayer.PeerDisconnected -= OnPeerDisconnected;
@@ -79,18 +101,47 @@ public partial class Level : Node3D
 	public override void _Process(double deltaD)
 	{
 		float delta = (float)deltaD;
-		if (_titleCam != null)
-		{
-			_titleT += delta * 0.06f;
-			var center = new Vector3(0, 2, -40);
-			_titleCam.Position = center + new Vector3(Mathf.Sin(_titleT) * 22f, 13f + Mathf.Sin(_titleT * 2.3f) * 3f, Mathf.Cos(_titleT) * 34f);
-			_titleCam.LookAt(center + new Vector3(0, 2, 0));
-		}
-		if (_cineCam != null && IsInstanceValid(Rocket))
-			_cineCam.LookAt(Rocket.GlobalPosition + new Vector3(0, 5, 0));
+		UpdateCamera(delta);
 		if (_stateDirty)
 			FlushState();
 	}
+
+	void UpdateCamera(float delta)
+	{
+		if (_title)
+		{
+			_titleT += delta;
+			float span = LevelMap.W * T - 2000f;
+			float x = 1000f + (0.5f - 0.5f * Mathf.Cos(_titleT * 0.025f)) * span;
+			_cam.GlobalPosition = new Vector2(x, 17 * T + Mathf.Sin(_titleT * 0.2f) * 60f);
+			return;
+		}
+		Vector2 target;
+		float k = 5f;
+		if (_won && IsInstanceValid(Rocket))
+		{
+			target = Rocket.CameraTarget;
+			k = 3f;
+		}
+		else if (LocalPlayer != null && IsInstanceValid(LocalPlayer) && !LocalPlayer.Dead)
+		{
+			target = LocalPlayer.GlobalPosition + new Vector2(LocalPlayer.Facing * 150f, -110f);
+			// Peek down while falling so you can see where you'll land.
+			if (LocalPlayer.Velocity.Y > 600f)
+				target.Y += 120f;
+		}
+		else
+		{
+			return;
+		}
+		var p = _cam.GlobalPosition;
+		p.X = Mathf.Lerp(p.X, target.X, 1f - Mathf.Exp(-k * delta));
+		p.Y = Mathf.Lerp(p.Y, target.Y, 1f - Mathf.Exp(-k * 0.8f * delta));
+		_cam.GlobalPosition = p;
+	}
+
+	/// <summary>Camera centre, clamped like the camera's limits.</summary>
+	public Vector2 ViewCenter => _cam?.GetScreenCenterPosition() ?? Vector2.Zero;
 
 	public override void _PhysicsProcess(double delta)
 	{
@@ -108,6 +159,45 @@ public partial class Level : Node3D
 
 	public double NetTime() => Time.GetTicksMsec() / 1000.0 + ClockOffset;
 
+	// --- queries used by actors -----------------------------------------------------
+
+	public bool SolidAt(Vector2 p) => Map.Solid(Mathf.FloorToInt(p.X / T), Mathf.FloorToInt(p.Y / T));
+
+	public bool DoorAt(Vector2 p)
+	{
+		foreach (var d in Doors)
+			if (!d.Opened && d.Bounds.HasPoint(p))
+				return true;
+		return false;
+	}
+
+	public Player NearestPlayer(Vector2 from, float range, bool lineOfSight = false)
+	{
+		Player best = null;
+		float bestD = range;
+		foreach (var n in GetTree().GetNodesInGroup("player"))
+		{
+			if (n is not Player p || p.Dead || p.Boarded || !p.Visible)
+				continue;
+			var target = p.GlobalPosition + new Vector2(0, -50);
+			float d = from.DistanceTo(target);
+			if (d >= bestD)
+				continue;
+			if (lineOfSight)
+			{
+				var q = PhysicsRayQueryParameters2D.Create(from, target, Kit.WorldLayer);
+				if (GetWorld2D().DirectSpaceState.IntersectRay(q).Count > 0)
+					continue;
+			}
+			best = p;
+			bestD = d;
+		}
+		return best;
+	}
+
+	/// <summary>Volume falloff (dB) for a sound at a world position.</summary>
+	public float VolumeAt(Vector2 p) => Mathf.Clamp(-p.DistanceTo(ViewCenter) / 70f, -30f, 0f);
+
 	// --- players -----------------------------------------------------------------
 
 	void SpawnPlayer(long id)
@@ -122,7 +212,7 @@ public partial class Level : Node3D
 			IsLocal = id == Net.I.MyId(),
 			ColorIndex = index,
 			Level = this,
-			Position = Spawn + new Vector3(index * 1.5f, 0, 0),
+			Position = Spawn + new Vector2(index * 56f, 0),
 		};
 		_playersRoot.AddChild(p);
 		if (p.IsLocal)
@@ -170,7 +260,7 @@ public partial class Level : Node3D
 	// --- shots -------------------------------------------------------------------
 
 	/// <summary>Spawn a bolt locally; "mine" bolts are authoritative and mirrored to peers.</summary>
-	public void SpawnShot(Vector3 pos, Vector3 vel, bool fromPlayer, bool mine)
+	public void SpawnShot(Vector2 pos, Vector2 vel, bool fromPlayer, bool mine)
 	{
 		MakeShot(pos, vel, fromPlayer, mine);
 		if (mine && Net.I.IsOnline())
@@ -178,17 +268,15 @@ public partial class Level : Node3D
 	}
 
 	[Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-	void RpcShot(Vector3 pos, Vector3 vel, bool fromPlayer) => MakeShot(pos, vel, fromPlayer, false);
+	void RpcShot(Vector2 pos, Vector2 vel, bool fromPlayer) => MakeShot(pos, vel, fromPlayer, false);
 
-	void MakeShot(Vector3 pos, Vector3 vel, bool fromPlayer, bool authoritative)
+	void MakeShot(Vector2 pos, Vector2 vel, bool fromPlayer, bool authoritative)
 	{
-		AddChild(new Projectile { Position = pos, Velocity = vel, FromPlayer = fromPlayer, Authoritative = authoritative });
+		_actors.AddChild(new Projectile { Position = pos, Velocity = vel, FromPlayer = fromPlayer, Authoritative = authoritative, Level = this });
 		if (!fromPlayer)
-		{
-			var cam = GetViewport().GetCamera3D();
-			float dist = cam != null ? pos.DistanceTo(cam.GlobalPosition) : 0f;
-			Sfx.I.Play("enemyshoot", Mathf.Clamp(-dist * 0.4f, -24f, 0f));
-		}
+			Sfx.I.Play("enemyshoot", VolumeAt(pos));
+		else if (!authoritative)
+			Sfx.I.Play("shoot", VolumeAt(pos) - 4f);
 	}
 
 	// --- requests (any peer -> host) and events (host -> all) ---------------------
@@ -281,14 +369,12 @@ public partial class Level : Node3D
 	void OnWin(string who)
 	{
 		Ended = true;
+		_won = true;
 		GameState.I.Say($"{who} boarded the STAR HOPPER - blast off!");
-		LocalPlayer?.Board();
+		foreach (var n in _playersRoot.GetChildren())
+			if (n is Player p)
+				p.Board();
 		Rocket.Launch();
-		_cineCam = new Camera3D { Far = 900f };
-		AddChild(_cineCam);
-		_cineCam.GlobalPosition = Rocket.ToGlobal(new Vector3(-7, 3, -20));
-		_cineCam.LookAt(Rocket.GlobalPosition + new Vector3(0, 5, 0));
-		_cineCam.Current = true;
 		Sfx.I.Play("win");
 		EmitSignal(SignalName.Won);
 	}
@@ -347,418 +433,279 @@ public partial class Level : Node3D
 			Doors[i.AsInt32()].Open(true);
 	}
 
-	// --- world building -----------------------------------------------------------------
+	// --- building ---------------------------------------------------------------------
 
-	void BuildEnvironment()
+	void BuildThings()
 	{
-		var env = new Godot.Environment
-		{
-			BackgroundMode = Godot.Environment.BGMode.Sky,
-			Sky = new Sky { SkyMaterial = new PanoramaSkyMaterial { Panorama = GD.Load<Texture2D>(SkyTex) } },
-			// The sky is a dusky night; light the canyon warmly like the gameplay concept.
-			AmbientLightSource = Godot.Environment.AmbientSource.Color,
-			AmbientLightColor = new Color(0.78f, 0.6f, 0.62f),
-			AmbientLightEnergy = 0.62f,
-			ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
-			TonemapMode = Godot.Environment.ToneMapper.Filmic,
-			TonemapExposure = 1.0f,
-			GlowEnabled = true,
-			GlowIntensity = 0.8f,
-			GlowBloom = 0.08f,
-			GlowHdrThreshold = 1.0f,
-			FogEnabled = true,
-			FogLightColor = new Color(0.85f, 0.6f, 0.5f),
-			FogDensity = 0.0022f,
-			FogSkyAffect = 0f,
-			SsaoEnabled = true,
-			SsaoIntensity = 2.2f,
-			AdjustmentEnabled = true,
-			AdjustmentSaturation = 1.18f,
-			AdjustmentContrast = 1.06f,
-		};
-		AddChild(new WorldEnvironment { Environment = env });
-		AddChild(new DirectionalLight3D
-		{
-			RotationDegrees = new Vector3(-58, -62, 0),
-			LightColor = new Color(1f, 0.83f, 0.64f),
-			LightEnergy = 1.4f,
-			ShadowEnabled = true,
-			DirectionalShadowMaxDistance = 90f,
-		});
-		AddChild(new DirectionalLight3D
-		{
-			RotationDegrees = new Vector3(-25, 150, 0),
-			LightColor = new Color(0.6f, 0.45f, 1f),
-			LightEnergy = 0.4f,
-		});
-	}
-
-	StaticBody3D Box(Vector3 pos, Vector3 size, Material mat)
-	{
-		var b = new StaticBody3D { Position = pos, CollisionLayer = 1, CollisionMask = 0 };
-		Kit.Mi(b, Kit.Box(size), mat);
-		b.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size } });
-		AddChild(b);
-		return b;
-	}
-
-	/// <summary>Lumpy rock block: rounded visual mesh, exact box collision.</summary>
-	StaticBody3D Rock(Vector3 pos, Vector3 size, Material mat, float lump = 0.14f)
-	{
-		var b = new StaticBody3D { Position = pos, CollisionLayer = 1, CollisionMask = 0 };
-		int seed = Mathf.Abs((int)(pos.X * 13f + pos.Y * 5f + pos.Z * 7f)) % 997;
-		Kit.Mi(b, Kit.RockMesh(size, seed, lump), mat);
-		b.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size } });
-		AddChild(b);
-		return b;
-	}
-
-	/// <summary>Ledged cliff face standing on its base plane, facing along <paramref name="facing"/>.</summary>
-	void CliffFace(Vector3 basePos, Vector3 facing, float length, float height, Material mat, int seed)
-	{
-		var b = new StaticBody3D { Position = basePos, CollisionLayer = 1, CollisionMask = 0 };
-		b.Rotation = new Vector3(0, Mathf.Atan2(-facing.Z, facing.X), 0);
-		var mesh = Kit.CliffMesh(length, height, seed);
-		Kit.Mi(b, mesh, mat);
-		b.AddChild(new CollisionShape3D { Shape = mesh.CreateTrimeshShape() });
-		AddChild(b);
-	}
-
-	void BuildTerrain()
-	{
-		var ground = Kit.Tri(GroundTex, 0.2f);
-		var cliff = Kit.Tri(CliffTex, 0.06f);
-		var mesa = Kit.Tri(MesaTex, 0.08f);
-		var rock = Kit.Tri(RockTex, 0.14f);
-
-		// Canyon floor, split by the acid river.
-		Box(new Vector3(0, -3, -25), new Vector3(52, 6, 80), ground);       // A: z 15 .. -65
-		Box(new Vector3(0, -5, -82), new Vector3(52, 6, 34), rock);         // acid bed, top -2
-		Box(new Vector3(0, -3, -124.5f), new Vector3(52, 6, 51), ground);   // C: -99 .. -150
-		Box(new Vector3(0, -3, -178), new Vector3(52, 6, 56), ground);      // D: -150 .. -206
-		Box(new Vector3(0, -3, -229), new Vector3(52, 6, 46), ground);      // E: -206 .. -252
-
-		// Canyon walls and end caps: solid backing boxes with ledged cliff faces in front.
-		Box(new Vector3(-27, 12, -118), new Vector3(6, 30, 274), cliff);
-		Box(new Vector3(27, 12, -118), new Vector3(6, 30, 274), cliff);
-		Box(new Vector3(0, 12, 17), new Vector3(60, 30, 6), cliff);
-		Box(new Vector3(0, 12, -253), new Vector3(60, 30, 6), cliff);
-		CliffFace(new Vector3(-24, -2.5f, -118), Vector3.Right, 268, 30, cliff, 11);
-		CliffFace(new Vector3(24, -2.5f, -118), Vector3.Left, 268, 30, cliff, 23);
-		CliffFace(new Vector3(0, -2.5f, 14), Vector3.Forward, 48, 30, cliff, 37);
-		CliffFace(new Vector3(0, -2.5f, -250), Vector3.Back, 48, 30, cliff, 41);
-
-		// Section A: practice steps.
-		Rock(new Vector3(-12, 0.75f, -30), new Vector3(4, 1.5f, 4), rock);
-		Rock(new Vector3(-12, 1.5f, -35), new Vector3(4, 3, 4), rock);
-		Rock(new Vector3(-12, 2.25f, -40), new Vector3(4, 4.5f, 4), rock);
-
-		// Section B: acid crossing.
-		Props.Acid(this, new Vector3(0, -0.7f, -82), new Vector2(48, 34));
-		foreach (var p in new[] { new Vector3(-3, 0, -68.5f), new Vector3(2, 0, -73.5f), new Vector3(4.5f, 0, -79), new Vector3(0, 0, -96.5f) })
-			Rock(new Vector3(p.X, -2.5f, p.Z), new Vector3(3, 5, 3), rock);
-		Rock(new Vector3(11, -1.75f, -80), new Vector3(3, 6.5f, 3), rock);  // red key pillar, top 1.5
-		Platform(new Vector3(4, -0.25f, -84), new Vector3(0, -0.25f, -93), 5f);
-
-		// Gates between sections.
-		Gate(-101f, "red", mesa);
-		Gate(-152f, "yellow", mesa);
-		Gate(-207f, "green", mesa);
-
-		// Section C: super-bounce tower and the lift mesa.
-		Rock(new Vector3(14, 2.75f, -120), new Vector3(6, 5.5f, 6), rock);
-		Rock(new Vector3(-18, 4, -142), new Vector3(10, 8, 8), mesa);
-		Platform(new Vector3(-10.5f, 0f, -142), new Vector3(-10.5f, 7.75f, -142), 7f);
-
-		// Section D: floating steps up to the plateau.
-		Rock(new Vector3(6, 1.1f, -160), new Vector3(3, 1, 3), rock);
-		Rock(new Vector3(10, 2.7f, -165), new Vector3(3, 1, 3), rock);
-		Rock(new Vector3(6, 4.3f, -170), new Vector3(3, 1, 3), rock);
-		Platform(new Vector3(2, 6.15f, -175), new Vector3(-6, 6.15f, -175), 6f);
-		Rock(new Vector3(-16, 4, -180), new Vector3(14, 8, 12), mesa);
-
-		// Section E: final arena.
-		Rock(new Vector3(0, 0.75f, -232), new Vector3(3, 1.5f, 3), rock);
-		Rock(new Vector3(9, 1.2f, -240), new Vector3(3, 2.4f, 3), rock);
-		Rock(new Vector3(16, 2.4f, -244), new Vector3(8, 4.8f, 6), mesa);
-
-		Props.Checkpoint(this, new Vector3(0, 0, -105));
-		Props.Checkpoint(this, new Vector3(0, 0, -156));
-		Props.Checkpoint(this, new Vector3(0, 0, -211));
-		Props.Hint(this, new Vector3(0, 1, -58), new Vector3(48, 4, 3), "ACID AHEAD! Hop across the rock pillars.");
-		Props.Hint(this, new Vector3(14, 1, -113), new Vector3(12, 4, 6), "Too tall to jump? Pogo (SHIFT) and HOLD SPACE on the bounce for a SUPER BOUNCE!");
-		Props.Hint(this, new Vector3(-8, 1, -134), new Vector3(10, 4, 8), "Ride the lift up the mesa.");
-		Props.Hint(this, new Vector3(4, 1, -158), new Vector3(14, 4, 6), "Climb the floating steps to the high plateau.");
-		Props.Hint(this, new Vector3(6, 1, -236), new Vector3(10, 4, 8), "Some ledges are too high to jump - try the pogo stick.");
-	}
-
-	void Gate(float z, string color, Material mat)
-	{
-		Rock(new Vector3(-14, 12, z), new Vector3(22, 30, 2.4f), mat, 0.25f);
-		Rock(new Vector3(14, 12, z), new Vector3(22, 30, 2.4f), mat, 0.25f);
-		Rock(new Vector3(0, 16.25f, z), new Vector3(6, 21.5f, 2.4f), mat, 0.25f);
-		var d = new Door { KeyColor = color, Idx = Doors.Count, Level = this, Position = new Vector3(0, 2.75f, z) };
-		d.Name = $"Door{d.Idx}";
-		Doors.Add(d);
-		AddChild(d);
-	}
-
-	void Platform(Vector3 a, Vector3 b, float period) =>
-		AddChild(new MovingPlatform { Level = this, PointA = a, PointB = b, Period = period, Position = a });
-
-	void BuildDecor()
-	{
-		var purple = new Color(0.7f, 0.3f, 1f);
-		var cyan = new Color(0.3f, 0.8f, 1f);
-		var spots = new (Vector3, Color)[]
-		{
-			(new(-21, 0, -5), purple), (new(20, 0, -22), cyan), (new(-20, 0, -48), purple),
-			(new(21, 0, -60), purple), (new(-22, -0.6f, -75), cyan), (new(22, -0.6f, -92), purple),
-			(new(-21, 0, -110), purple), (new(20, 0, -135), cyan), (new(21, 0, -160), purple),
-			(new(-21, 8, -186), cyan), (new(-20, 0, -215), purple), (new(20, 0, -226), cyan),
-			(new(-18, 0, -248), purple),
-		};
-		foreach (var (pos, c) in spots)
-			Crystals(pos, c, Vector3.Up, 1.3f);
-		// Crystal veins growing out of the cliff faces.
-		for (int i = 0; i < 26; i++)
-		{
-			float side = i % 2 == 0 ? -1f : 1f;
-			float z = _rng.RandfRange(10f, -246f);
-			float y = _rng.RandfRange(2.5f, 16f);
-			var outward = new Vector3(-side, _rng.RandfRange(0.2f, 0.9f), 0).Normalized();
-			Crystals(new Vector3(side * 23.6f, y, z), _rng.Randf() < 0.6f ? purple : cyan, outward, _rng.RandfRange(0.6f, 1.1f));
-		}
-		for (int i = 0; i < 18; i++)
-		{
-			float side = i % 2 == 0 ? -1f : 1f;
-			float z = _rng.RandfRange(10f, -248f);
-			if (z < -63f && z > -100f)
-				continue;
-			Mushrooms(new Vector3(side * _rng.RandfRange(18f, 22f), 0, z));
-		}
-		for (int i = 0; i < 40; i++)
-		{
-			float side = i % 2 == 0 ? -1f : 1f;
-			float z = _rng.RandfRange(12f, -248f);
-			if ((z < -63f && z > -100f) || Mathf.Abs(z + 152f) < 3f || Mathf.Abs(z + 207f) < 3f)
-				continue;
-			Plant(new Vector3(side * _rng.RandfRange(15f, 21.5f), 0, z));
-		}
-		var rock = Kit.Tri(RockTex, 0.14f);
-		for (int i = 0; i < 40; i++)
-		{
-			float side = i % 2 == 0 ? -1f : 1f;
-			float z = _rng.RandfRange(10f, -248f);
-			if ((z < -62f && z > -101f) || Mathf.Abs(z + 152f) < 4f || Mathf.Abs(z + 207f) < 4f)
-				continue;
-			float r = _rng.RandfRange(0.7f, 2.2f);
-			var size = new Vector3(r * 2f, r * 1.3f, r * 2.3f);
-			var b = new StaticBody3D
+		// Acid pools: one per horizontal run, merged with the runs below it.
+		var acidDone = new HashSet<Vector2I>();
+		for (int y = 0; y < LevelMap.H; y++)
+			for (int x = 0; x < LevelMap.W; x++)
 			{
-				Position = new Vector3(side * _rng.RandfRange(17f, 22f), size.Y * 0.4f, z),
-				Rotation = new Vector3(_rng.RandfRange(-0.25f, 0.25f), _rng.Randf() * Mathf.Tau, _rng.RandfRange(-0.25f, 0.25f)),
-			};
-			Kit.Mi(b, Kit.RockMesh(size, i, 0.3f), rock);
-			b.AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = size * 0.8f } });
-			AddChild(b);
-		}
-		// Rusty pipes bolted along the canyon walls, as in the concept shot.
-		var pipe = Kit.Tri(RustTex, 0.35f, new Color(0.75f, 0.72f, 0.72f));
-		var flange = Kit.Col(new Color(0.3f, 0.28f, 0.28f), 0.45f, 0.85f);
-		foreach (float side in new[] { -1f, 1f })
-		{
-			float x = side * 22.1f;
-			foreach (float y in new[] { 7f, 10.5f })
-			{
-				Kit.Mi(this, Kit.Cyl(0.45f, 0.45f, 262f, 14), pipe, new Vector3(x, y, -118), new Vector3(Mathf.Pi / 2, 0, 0));
-				for (int k = 0; k < 33; k++)
-					Kit.Mi(this, Kit.Cyl(0.62f, 0.62f, 0.35f, 14), flange, new Vector3(x, y, 12f - k * 8f), new Vector3(Mathf.Pi / 2, 0, 0));
+				if (Map.At(x, y) != '~' || acidDone.Contains(new Vector2I(x, y)))
+					continue;
+				int x1 = x;
+				while (Map.At(x1 + 1, y) == '~')
+					x1++;
+				int y1 = y;
+				while (Map.At(x, y1 + 1) == '~')
+					y1++;
+				for (int ax = x; ax <= x1; ax++)
+					for (int ay = y; ay <= y1; ay++)
+						acidDone.Add(new Vector2I(ax, ay));
+				AddChild(new Acid { Position = new Vector2(x * T, y * T), Size = new Vector2((x1 - x + 1) * T, (y1 - y + 1) * T) });
 			}
-			for (int k = 0; k < 7; k++)
+
+		foreach (var t in Map.Things)
+		{
+			switch (t.Kind)
 			{
-				float z = 5f - k * 38f;
-				Kit.Mi(this, Kit.Cyl(0.4f, 0.4f, 7f, 14), pipe, new Vector3(x, 3.5f, z));
-				Kit.Mi(this, Kit.Sphere(0.55f), flange, new Vector3(x, 7f, z));
-				Kit.Mi(this, Kit.Cyl(0.6f, 0.6f, 0.3f, 14), flange, new Vector3(x, 0.15f, z));
+				case 'S':
+					Rocket = new Rocket { Level = this, Position = Feet(t.Cell) };
+					AddChild(Rocket);
+					break;
+				case 'C':
+					AddChild(new Checkpoint { Level = this, Position = Feet(t.Cell) });
+					break;
+				case >= 'c' and <= 'g':
+					AddPickup(Pickup.Candy(t.Kind - 'c'), Center(t.Cell));
+					break;
+				case 'a':
+					AddPickup(Pickup.Ammo(), Center(t.Cell));
+					break;
+				case 'r':
+					AddPickup(Pickup.Key("red"), Center(t.Cell));
+					break;
+				case 'y':
+					AddPickup(Pickup.Key("yellow"), Center(t.Cell));
+					break;
+				case 'n':
+					AddPickup(Pickup.Key("green"), Center(t.Cell));
+					break;
+				case >= '1' and <= '4':
+					AddPickup(Pickup.Part(t.Kind - '1'), Center(t.Cell));
+					break;
+				case 'R' or 'Y' or 'N':
+					var door = new Door
+					{
+						KeyColor = t.Kind switch { 'R' => "red", 'Y' => "yellow", _ => "green" },
+						Cells = t.Range.Y,
+						Idx = Doors.Count,
+						Level = this,
+						Position = new Vector2((t.Cell.X + 0.5f) * T, t.Cell.Y * T),
+					};
+					Doors.Add(door);
+					AddChild(door);
+					break;
+				case 'h' or 'v':
+					var from = new Vector2(t.Cell.X * T + HoverPlatform.Width / 2f, t.Cell.Y * T);
+					AddChild(new HoverPlatform
+					{
+						Level = this,
+						From = from,
+						To = from + new Vector2(t.Range.X, t.Range.Y) * T,
+						Period = 2.2f + Mathf.Abs(t.Range.X + t.Range.Y) * 0.55f,
+					});
+					break;
+				case 'o':
+					AddEnemy(new Glorb { Level = this, Position = Feet(t.Cell) });
+					break;
+				case 'k':
+					AddEnemy(new Klanker { Level = this, Position = Feet(t.Cell) });
+					break;
+				case 's':
+					var c = Center(t.Cell);
+					AddEnemy(new Sentry { Level = this, Position = c, Home = c, Range = t.Range.X * T });
+					break;
 			}
 		}
 	}
 
-	/// <summary>Cluster of glowing hexagonal crystals growing along <paramref name="up"/>.</summary>
-	void Crystals(Vector3 pos, Color c, Vector3 up, float scale)
+	void AddPickup(Pickup p, Vector2 pos)
 	{
-		var n = Kit.Pivot(this, pos);
-		n.Basis = AlignY(up) * Basis.FromScale(Vector3.One * scale);
-		var mats = new[] { Kit.Crystal(c), Kit.Crystal(c.Lerp(new Color(1f, 0.5f, 0.9f), 0.35f)) };
-		int count = _rng.RandiRange(4, 8);
-		for (int i = 0; i < count; i++)
-		{
-			float h = _rng.RandfRange(0.8f, 3.2f) * (i == 0 ? 1.4f : 1f);
-			float r = h * _rng.RandfRange(0.12f, 0.18f);
-			var p = Kit.Pivot(n,
-				new Vector3(_rng.RandfRange(-0.7f, 0.7f), -0.2f, _rng.RandfRange(-0.7f, 0.7f)),
-				new Vector3(_rng.RandfRange(-0.6f, 0.6f), _rng.Randf() * Mathf.Tau, _rng.RandfRange(-0.6f, 0.6f)));
-			var mat = mats[i % 2];
-			Kit.Mi(p, Kit.Cyl(r, r * 0.9f, h, 6), mat, new Vector3(0, h * 0.5f, 0));
-			Kit.Mi(p, Kit.Cyl(0f, r, h * 0.35f, 6), mat, new Vector3(0, h + h * 0.175f, 0));
-		}
-		Kit.Light(n, c, 8f, 1.8f, new Vector3(0, 1.5f, 0));
-	}
-
-	static Basis AlignY(Vector3 up)
-	{
-		up = up.Normalized();
-		var side = Mathf.Abs(up.Dot(Vector3.Forward)) > 0.95f ? Vector3.Right : up.Cross(Vector3.Forward).Normalized();
-		var fwd = side.Cross(up).Normalized();
-		return new Basis(side, up, fwd);
-	}
-
-	/// <summary>Alien plant: a rosette of purple/teal blades, sometimes with a flower stalk or glowing bulb.</summary>
-	void Plant(Vector3 pos)
-	{
-		var n = Kit.Pivot(this, pos, new Vector3(0, _rng.Randf() * Mathf.Tau, 0));
-		float s = _rng.RandfRange(0.7f, 1.5f);
-		n.Scale = Vector3.One * s;
-		var leafA = Kit.Col(new Color(0.5f, 0.28f, 0.75f), 0.6f);
-		var leafB = Kit.Col(new Color(0.22f, 0.5f, 0.68f), 0.6f);
-		int blades = _rng.RandiRange(7, 12);
-		for (int i = 0; i < blades; i++)
-		{
-			float a = i * Mathf.Tau / blades + _rng.RandfRange(-0.2f, 0.2f);
-			float len = _rng.RandfRange(0.7f, 1.2f);
-			var p = Kit.Pivot(n, null, new Vector3(0, a, 0));
-			var tilt = Kit.Pivot(p, null, new Vector3(_rng.RandfRange(0.6f, 1.1f), 0, 0));
-			Kit.Mi(tilt, Kit.Sphere(0.5f, -1f, 8), i % 3 == 0 ? leafB : leafA, new Vector3(0, len * 0.5f, 0), null, new Vector3(0.28f, len, 0.06f));
-		}
-		float roll = _rng.Randf();
-		if (roll < 0.45f)
-		{
-			float h = _rng.RandfRange(0.9f, 1.5f);
-			Kit.Mi(n, Kit.Cyl(0.03f, 0.05f, h), Kit.Col(new Color(0.55f, 0.45f, 0.2f), 0.7f), new Vector3(0, h * 0.5f, 0));
-			Kit.Mi(n, Kit.Sphere(0.12f, 0.45f, 10), Kit.Glow(new Color(1f, 0.6f, 0.15f), 0.8f), new Vector3(0, h + 0.15f, 0));
-		}
-		else if (roll < 0.65f)
-		{
-			Kit.Mi(n, Kit.Cyl(0.025f, 0.04f, 0.7f), leafB, new Vector3(0, 0.35f, 0));
-			Kit.Mi(n, Kit.Sphere(0.13f), Kit.Glow(new Color(0.3f, 0.9f, 1f), 3f), new Vector3(0, 0.75f, 0));
-			Kit.Light(n, new Color(0.3f, 0.9f, 1f), 3f, 1f, new Vector3(0, 0.8f, 0));
-		}
-	}
-
-	void Mushrooms(Vector3 pos)
-	{
-		var n = Kit.Pivot(this, pos);
-		var stalk = Kit.Col(new Color(0.9f, 0.85f, 0.7f), 0.7f);
-		var capMat = Kit.Glow(new Color(1f, 0.75f, 0.3f), 0.9f);
-		int count = _rng.RandiRange(2, 5);
-		for (int i = 0; i < count; i++)
-		{
-			float h = _rng.RandfRange(0.4f, 1.4f);
-			var off = new Vector3(_rng.RandfRange(-0.8f, 0.8f), 0, _rng.RandfRange(-0.8f, 0.8f));
-			Kit.Mi(n, Kit.Cyl(0.05f, 0.08f, h, 8), stalk, off + new Vector3(0, h * 0.5f, 0));
-			Kit.Mi(n, Kit.Sphere(h * 0.35f, h * 0.3f, 12), capMat, off + new Vector3(0, h, 0));
-		}
-	}
-
-	void BuildEntities()
-	{
-		// Section A
-		CandyLine(new Vector3(0, 0.8f, -6), new Vector3(0, 0.8f, -20), 5, 0);
-		AddPickup(Pickup.Candy(1), new Vector3(-12, 2.3f, -30));
-		AddPickup(Pickup.Candy(1), new Vector3(-12, 3.8f, -35));
-		AddPickup(Pickup.Candy(3), new Vector3(-12, 5.3f, -40));
-		foreach (var p in new[] { new Vector3(10, 0.8f, -45), new Vector3(12, 0.8f, -47), new Vector3(14, 0.8f, -45) })
-			AddPickup(Pickup.Candy(2), p);
-		AddPickup(Pickup.Candy(0), new Vector3(-18, 0.8f, -10));
-		AddPickup(Pickup.Candy(1), new Vector3(18, 0.8f, -20));
-		AddPickup(Pickup.Ammo(), new Vector3(3, 0.9f, -8));
-		AddPickup(Pickup.Ammo(), new Vector3(-15, 0.9f, -55));
-		AddGlorb(new Vector3(-6, 0.1f, -15));
-		AddGlorb(new Vector3(8, 0.1f, -28));
-		AddGlorb(new Vector3(-4, 0.1f, -50));
-		AddGlorb(new Vector3(14, 0.1f, -8));
-
-		// Section B: acid
-		AddPickup(Pickup.Candy(1), new Vector3(-3, 0.9f, -68.5f));
-		AddPickup(Pickup.Candy(1), new Vector3(2, 0.9f, -73.5f));
-		AddPickup(Pickup.Candy(2), new Vector3(4.5f, 0.9f, -79));
-		AddPickup(Pickup.Candy(0), new Vector3(-0.5f, 2.2f, -71));
-		AddPickup(Pickup.Candy(0), new Vector3(3.3f, 2.2f, -76.3f));
-		AddPickup(Pickup.Key("red"), new Vector3(11, 2.4f, -80));
-		AddSentry(new Vector3(-9, 5, -84), new Vector3(9, 5, -84));
-
-		// Section C
-		CandyLine(new Vector3(0, 0.8f, -110), new Vector3(0, 0.8f, -118), 3, 0);
-		AddPickup(Pickup.Part(0), new Vector3(14, 6.5f, -120));
-		AddPickup(Pickup.Candy(2), new Vector3(12.5f, 6.3f, -122));
-		AddPickup(Pickup.Ammo(), new Vector3(0, 0.9f, -122));
-		AddPickup(Pickup.Key("yellow"), new Vector3(-19, 9f, -142));
-		AddPickup(Pickup.Candy(3), new Vector3(-21, 8.9f, -140));
-		AddPickup(Pickup.Candy(2), new Vector3(-16, 8.9f, -144));
-		AddPickup(Pickup.Ammo(), new Vector3(-20, 8.9f, -144.5f));
-		AddGlorb(new Vector3(5, 0.1f, -112));
-		AddGlorb(new Vector3(-6, 0.1f, -128));
-		AddGlorb(new Vector3(9, 0.1f, -142));
-		AddSentry(new Vector3(-8, 4.5f, -118), new Vector3(6, 4.5f, -132));
-
-		// Section D
-		AddPickup(Pickup.Candy(1), new Vector3(6, 2.4f, -160));
-		AddPickup(Pickup.Candy(1), new Vector3(10, 4f, -165));
-		AddPickup(Pickup.Candy(2), new Vector3(6, 5.6f, -170));
-		AddPickup(Pickup.Part(1), new Vector3(-17, 8.8f, -181));
-		AddPickup(Pickup.Key("green"), new Vector3(-12, 9f, -184));
-		AddPickup(Pickup.Candy(4), new Vector3(-20, 8.9f, -177));
-		AddPickup(Pickup.Ammo(), new Vector3(-15, 8.9f, -177));
-		AddPickup(Pickup.Ammo(), new Vector3(12, 0.9f, -190));
-		AddGlorb(new Vector3(-5, 0.1f, -162));
-		AddGlorb(new Vector3(12, 0.1f, -195));
-		AddGlorb(new Vector3(0, 0.1f, -190));
-		AddSentry(new Vector3(10, 6.5f, -182), new Vector3(-2, 6.5f, -196));
-
-		// Section E
-		CandyLine(new Vector3(-10, 0.8f, -216), new Vector3(10, 0.8f, -216), 5, 1);
-		AddPickup(Pickup.Part(2), new Vector3(0, 2.4f, -232));
-		AddPickup(Pickup.Part(3), new Vector3(17, 5.6f, -244));
-		AddPickup(Pickup.Candy(4), new Vector3(19, 5.6f, -246));
-		AddPickup(Pickup.Ammo(), new Vector3(5, 0.9f, -212));
-		AddPickup(Pickup.Ammo(), new Vector3(-12, 0.9f, -238));
-		AddGlorb(new Vector3(-10, 0.1f, -220));
-		AddGlorb(new Vector3(10, 0.1f, -224));
-		AddGlorb(new Vector3(-4, 0.1f, -244));
-		AddSentry(new Vector3(-12, 5, -226), new Vector3(12, 5, -226));
-		AddSentry(new Vector3(0, 7.5f, -242), new Vector3(0, 7.5f, -216));
-	}
-
-	void AddPickup(Pickup p, Vector3 pos)
-	{
-		p.Position = pos;
 		p.Idx = Pickups.Count;
 		p.Level = this;
-		p.Name = $"Pickup{p.Idx}";
+		p.Position = pos;
 		Pickups.Add(p);
 		AddChild(p);
 	}
 
-	void CandyLine(Vector3 a, Vector3 b, int n, int tier)
+	void AddEnemy<TE>(TE e) where TE : Node2D, IEnemy
 	{
+		switch (e)
+		{
+			case Glorb g: g.Idx = Enemies.Count; break;
+			case Klanker k: k.Idx = Enemies.Count; break;
+			case Sentry s: s.Idx = Enemies.Count; break;
+		}
+		Enemies.Add(e);
+		_actors.AddChild(e);
+	}
+
+	void BuildDecor()
+	{
+		var decor = new Node2D { Name = "Decor", ZIndex = 1 };
+		AddChild(decor);
+		var taken = new HashSet<Vector2I>();
+		foreach (var t in Map.Things)
+			for (int dx = -1; dx <= 1; dx++)
+				taken.Add(t.Cell + new Vector2I(dx, 0));
+		for (int x = 2; x < LevelMap.W - 2; x++)
+			for (int y = 1; y < LevelMap.H; y++)
+			{
+				if (!Map.Solid(x, y) || Map.At(x, y - 1) != ' ' || taken.Contains(new Vector2I(x, y - 1)))
+					continue;
+				bool cave = Map.Cave[x, y - 1];
+				float r = _rng.Randf();
+				var foot = new Vector2((x + _rng.RandfRange(0.2f, 0.8f)) * T, y * T + 4f);
+				if (r < (cave ? 0.2f : 0.06f))
+					Crystal(decor, foot, _rng.Randf() < 0.55f ? "crystal_purple" : "crystal_blue", _rng.RandfRange(cave ? 60f : 80f, cave ? 120f : 150f), false);
+				else if (r < (cave ? 0.27f : 0.16f))
+					decor.AddChild(new Plant { Position = foot, Seed = (int)_rng.Randi(), Scale = Vector2.One * _rng.RandfRange(0.7f, 1.15f) });
+			}
+		// Crystals hanging from cave ceilings.
+		for (int x = 2; x < LevelMap.W - 2; x++)
+			for (int y = 0; y < LevelMap.H - 1; y++)
+				if (Map.Solid(x, y) && Map.Cave[x, y + 1] && Map.At(x, y + 1) == ' ' && _rng.Randf() < 0.12f)
+					Crystal(decor, new Vector2((x + 0.5f) * T, (y + 1) * T - 4f), "crystal_blue", _rng.RandfRange(50f, 90f), true);
+		// Rusty pipes poking out of the rock, as in the concept art.
+		decor.AddChild(new Pipe { Position = new Vector2(100 * T, 12.5f * T), Length = 150f, Dir = -1 });
+		decor.AddChild(new Pipe { Position = new Vector2(100 * T, 15.2f * T), Length = 90f, Dir = -1 });
+		decor.AddChild(new Pipe { Position = new Vector2(106 * T, 17.4f * T), Length = 120f, Dir = 1 });
+		decor.AddChild(new Pipe { Position = new Vector2(148 * T, 9.5f * T), Length = 170f, Dir = 1 });
+		decor.AddChild(new Pipe { Position = new Vector2(184 * T, 13.5f * T), Length = 110f, Dir = -1 });
+		decor.AddChild(new Pipe { Position = new Vector2(2 * T, 12.5f * T), Length = 130f, Dir = 1 });
+	}
+
+	static void Crystal(Node parent, Vector2 foot, string sprite, float height, bool hanging)
+	{
+		var tex = Kit.Tex($"res://assets/sprites/{sprite}.png");
+		float s = height / tex.GetHeight();
+		var spr = new Sprite2D
+		{
+			Texture = tex,
+			Scale = new Vector2(s, hanging ? -s : s),
+			Position = foot + new Vector2(0, hanging ? height / 2f : -height / 2f),
+			FlipH = foot.X % 2f > 1f,
+		};
+		Kit.Halo(parent, sprite == "crystal_blue" ? new Color(0.3f, 0.7f, 1f, 0.35f) : new Color(0.8f, 0.35f, 1f, 0.35f), height * 1.6f,
+			foot + new Vector2(0, hanging ? height * 0.4f : -height * 0.4f));
+		parent.AddChild(spr);
+	}
+}
+
+/// <summary>Parallax sky and distant canyon (cut from the rocket scene), drawn behind everything.</summary>
+public partial class Backdrop : CanvasLayer
+{
+	readonly Node2D _canvas = new BackdropCanvas();
+
+	public override void _Ready()
+	{
+		Layer = -10;
+		AddChild(_canvas);
+	}
+
+	public override void _Process(double delta) => _canvas.QueueRedraw();
+}
+
+public partial class BackdropCanvas : Node2D
+{
+	public override void _Draw()
+	{
+		var size = GetViewportRect().Size;
+		var cam = GetViewport().GetCamera2D();
+		var c = cam?.GetScreenCenterPosition() ?? Vector2.Zero;
+		var sky = Kit.Tex("res://assets/bg/sky.png");
+		var canyon = Kit.Tex("res://assets/bg/canyon.png");
+		float groundRef = 22 * Kit.T - 200f;
+
+		DrawRect(new Rect2(Vector2.Zero, size), new Color(0.1f, 0.09f, 0.18f));
+		float skyScale = size.Y * 1.05f / sky.GetHeight();
+		float skyTop = -(c.Y - groundRef) * 0.04f - size.Y * 0.04f;
+		Tile(sky, skyScale, c.X * 0.03f, skyTop, size);
+
+		float canyonScale = size.Y * 0.95f / canyon.GetHeight();
+		float canyonH = canyon.GetHeight() * canyonScale;
+		float canyonBottom = size.Y * 0.93f - (c.Y - groundRef) * 0.35f;
+		Tile(canyon, canyonScale, c.X * 0.22f, canyonBottom - canyonH, size);
+		DrawRect(new Rect2(0, canyonBottom - 2f, size.X, Mathf.Max(size.Y - canyonBottom + 2f, 0f)), new Color(0.45f, 0.22f, 0.15f));
+	}
+
+	void Tile(Texture2D tex, float scale, float scroll, float top, Vector2 size)
+	{
+		float w = tex.GetWidth() * scale;
+		float h = tex.GetHeight() * scale;
+		float x = -Mathf.PosMod(scroll, w);
+		for (; x < size.X; x += w)
+			DrawTextureRect(tex, new Rect2(x, top, w + 1f, h), false);
+	}
+}
+
+/// <summary>Swaying alien plant: teal and violet fronds with a glowing bulb.</summary>
+public partial class Plant : Node2D
+{
+	public int Seed;
+	float _t;
+
+	public override void _Ready() => _t = Seed % 100;
+
+	public override void _Process(double delta)
+	{
+		_t += (float)delta;
+		Skew = Mathf.Sin(_t * 1.3f) * 0.08f;
+	}
+
+	public override void _Draw()
+	{
+		var rng = new RandomNumberGenerator { Seed = (ulong)Seed };
+		int n = rng.RandiRange(5, 7);
 		for (int i = 0; i < n; i++)
-			AddPickup(Pickup.Candy(tier), a.Lerp(b, (float)i / Mathf.Max(n - 1, 1)));
+		{
+			float a = Mathf.Lerp(-1.25f, 1.25f, i / (float)(n - 1)) + rng.RandfRange(-0.1f, 0.1f);
+			float len = rng.RandfRange(34f, 58f) * (1f - Mathf.Abs(a) * 0.25f);
+			var dir = Vector2.Up.Rotated(a);
+			var side = dir.Orthogonal();
+			var tip = dir * len + new Vector2(a * 10f, len * 0.15f * Mathf.Abs(a));
+			var pts = new[] { -side * 3f, dir * len * 0.45f - side * 8f, tip, dir * len * 0.45f + side * 8f, side * 3f };
+			var col = new Color(0.25f, 0.55f, 0.6f).Lerp(new Color(0.55f, 0.3f, 0.65f), rng.Randf());
+			Kit.Poly(this, pts, col, 2f);
+			DrawLine(Vector2.Zero, tip * 0.85f, col.Lightened(0.3f), 1.5f, true);
+		}
+		if (rng.Randf() < 0.6f)
+		{
+			var stalkTop = new Vector2(rng.RandfRange(-8, 8), -rng.RandfRange(60, 80));
+			DrawLine(Vector2.Zero, stalkTop, Kit.Ink, 4f, true);
+			DrawLine(Vector2.Zero, stalkTop, new Color(0.4f, 0.6f, 0.35f), 2f, true);
+			var bulb = rng.Randf() < 0.5f ? new Color(1f, 0.7f, 0.25f) : new Color(0.45f, 0.95f, 1f);
+			DrawCircle(stalkTop, 12f, new Color(bulb, 0.25f));
+			Kit.Circle(this, stalkTop, 5f, bulb, 2f);
+		}
 	}
+}
 
-	void AddGlorb(Vector3 pos)
-	{
-		var g = new Glorb { Position = pos, Idx = Enemies.Count, Level = this };
-		g.Name = $"Enemy{g.Idx}";
-		Enemies.Add(g);
-		AddChild(g);
-	}
+/// <summary>Rusty pipe sticking out of a rock face.</summary>
+public partial class Pipe : Node2D
+{
+	public float Length = 120f;
+	public int Dir = 1;
 
-	void AddSentry(Vector3 a, Vector3 b)
+	public override void _Ready() => TextureRepeat = TextureRepeatEnum.Enabled;
+
+	public override void _Draw()
 	{
-		var s = new Sentry { Position = a, PointA = a, PointB = b, Idx = Enemies.Count, Level = this };
-		s.Name = $"Enemy{s.Idx}";
-		Enemies.Add(s);
-		AddChild(s);
+		var rust = Kit.Tex("res://assets/textures/rust.png");
+		float r = 15f;
+		var body = new Rect2(Dir > 0 ? 0 : -Length, -r, Length, r * 2f);
+		DrawRect(body.Grow(3f), Kit.Ink);
+		DrawTextureRectRegion(rust, body, new Rect2(0, 0, Length * 2f, r * 4f), new Color(0.85f, 0.8f, 0.8f));
+		DrawRect(new Rect2(body.Position.X, -r + 3, body.Size.X, 5), new Color(1, 1, 1, 0.2f));
+		DrawRect(new Rect2(body.Position.X, r - 7, body.Size.X, 7), new Color(0, 0, 0, 0.3f));
+		foreach (float f in new[] { 0.35f, 1f })
+		{
+			float cx = Dir * (Length * f - 6f);
+			Kit.RoundRect(this, new Rect2(cx - 6f, -r - 5f, 12f, r * 2f + 10f), 2f, new Color(0.42f, 0.36f, 0.33f), 2.5f);
+		}
+		// Dark opening at the end.
+		Kit.Ellipse(this, new Vector2(Dir * Length, 0), new Vector2(5, r), new Color(0.08f, 0.06f, 0.06f), 2f);
 	}
 }

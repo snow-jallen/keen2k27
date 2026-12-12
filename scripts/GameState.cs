@@ -25,7 +25,7 @@ public partial class GameState : Node
 	public int Ammo = StartAmmo;
 	public HashSet<string> Keys = new();
 	public bool[] PartsFound = new bool[4];
-	public Vector3 Checkpoint;
+	public Vector2 Checkpoint;
 
 	int _nextLife = ExtraLifeEvery;
 
@@ -33,7 +33,7 @@ public partial class GameState : Node
 
 	public override void _EnterTree() => I = this;
 
-	public void Reset(Vector3 spawn)
+	public void Reset(Vector2 spawn)
 	{
 		Score = 0;
 		Lives = StartLives;

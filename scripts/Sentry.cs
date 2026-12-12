@@ -3,344 +3,213 @@ using Godot;
 namespace PogoPatrol;
 
 /// <summary>
-/// Hovering security drone. Patrols between two points and shoots at any player
-/// it can see. Takes three blaster hits. Touching it is deadly.
+/// Hovering sentry drone. Patrols back and forth, charges its lens and fires at
+/// players it can see. Deadly to touch; three blaster hits bring it down.
 /// </summary>
-public partial class Sentry : CharacterBody3D, IEnemy
+public partial class Sentry : Node2D, IEnemy
 {
-	public const int MaxHp = 3;
-	const float ShotSpeed = 16f;
-	const float Range = 26f;
+	public const int Patrol = 0;
+	public const int DeadState = 2;
+	const float Speed = 110f;
+	const float SightRange = 760f;
+	const float ShotSpeed = 560f;
 
 	public int Idx { get; set; } = -1;
 	public Level Level { get; set; }
-	public Vector3 PointA;
-	public Vector3 PointB;
-	public int Hp = MaxHp;
-	public bool Dead;
+	public Vector2 Home;
+	public float Range = 300f;
+	public int State = Patrol;
+	public int Hp = 3;
 
 	bool _host = true;
-	bool _goingB = true;
-	float _shootCd = 2f;
-	float _flash;
+	int _dir = 1;
+	float _shootCd = 1.5f;
+	float _charge;
+	float _aim;
 	float _t;
 	float _deadT;
-	Vector3 _netPos;
-	Quaternion _netQuat = Quaternion.Identity;
-	Node3D _model;
-	StandardMaterial3D _shellMat;
-	StandardMaterial3D _lensMat;
-	OmniLight3D _eyeLight;
-	readonly Node3D[] _rotors = new Node3D[2];
-	Node3D _flame;
-	Node3D _beacon;
-	CpuParticles3D _smoke;
-	float _charge;
+	float _hurtT;
+	float _fallVy;
+	Vector2 _netPos;
+	CpuParticles2D _smoke;
 
 	public override void _Ready()
 	{
 		AddToGroup("enemy");
-		AddToGroup("sentry");
 		_host = Multiplayer.IsServer();
-		MotionMode = MotionModeEnum.Floating;
-		CollisionLayer = 4;
-		CollisionMask = _host ? 1u : 0u;
-		AddChild(new CollisionShape3D { Shape = new SphereShape3D { Radius = 0.65f } });
-		_t = Idx * 1.7f;
-		_shootCd = 1.5f + (Idx % 3) * 0.4f;
 		_netPos = GlobalPosition;
-		BuildModel();
+		_t = Idx * 2.3f;
+		ZIndex = 6;
+		_smoke = new CpuParticles2D
+		{
+			Amount = 16,
+			Lifetime = 1.1f,
+			Emitting = false,
+			Direction = Vector2.Up,
+			Spread = 25f,
+			Gravity = new Vector2(0, -50),
+			InitialVelocityMin = 20f,
+			InitialVelocityMax = 50f,
+			ScaleAmountMin = 5f,
+			ScaleAmountMax = 11f,
+			Color = new Color(0.2f, 0.2f, 0.22f, 0.55f),
+		};
+		AddChild(_smoke);
 	}
 
-	public bool Alive() => !Dead;
+	public bool Alive() => State != DeadState;
 
-	public Vector3 AimPoint() => GlobalPosition;
+	public Rect2 Hitbox() => new(GlobalPosition - new Vector2(34, 26), new Vector2(68, 50));
 
 	public override void _PhysicsProcess(double deltaD)
 	{
 		float delta = (float)deltaD;
 		_t += delta;
-		_flash = Mathf.Max(_flash - delta, 0f);
-		_shellMat.EmissionEnergyMultiplier = _flash * 12f;
-		AnimateParts(delta);
-		if (Dead)
+		_hurtT -= delta;
+		if (!_host)
 		{
-			DeadProcess(delta);
+			GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 200f ? _netPos : GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-14f * delta));
 			return;
 		}
-		if (_host)
+		if (State == DeadState)
 		{
-			HostProcess(delta);
+			// Spin down and crash.
+			_deadT += delta;
+			_fallVy += 1800f * delta;
+			var next = GlobalPosition + new Vector2(0, _fallVy * delta);
+			if (!Level.SolidAt(next + new Vector2(0, 20)))
+				GlobalPosition = next;
+			if (_deadT > 1.3f)
+			{
+				Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.6f, 0.2f), 24, 450f, 8f);
+				Sfx.I.Play("explode", Level.VolumeAt(GlobalPosition));
+				QueueFree();
+			}
+			return;
 		}
-		else
-		{
-			GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 6f
-				? _netPos
-				: GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-14f * delta));
-			_model.Quaternion = _model.Quaternion.Slerp(_netQuat, 1f - Mathf.Exp(-14f * delta));
-		}
-	}
+		var x = GlobalPosition.X + _dir * Speed * delta;
+		if (x > Home.X + Range || Level.SolidAt(new Vector2(x + 40f, GlobalPosition.Y)))
+			_dir = -1;
+		else if (x < Home.X - Range || Level.SolidAt(new Vector2(x - 40f, GlobalPosition.Y)))
+			_dir = 1;
+		GlobalPosition = new Vector2(x, Home.Y + Mathf.Sin(_t * 2.2f) * 12f);
 
-	void HostProcess(float delta)
-	{
-		var goal = _goingB ? PointB : PointA;
-		var to = goal - GlobalPosition;
-		if (Mathf.Abs(to.Y) < 0.8f)
-			to.Y = 0f;
-		if (to.Length() < 0.6f)
-			_goingB = !_goingB;
-		var v = to.Length() > 0.01f ? to.Normalized() * 3f : Vector3.Zero;
-		v.Y += Mathf.Cos(_t * 2f) * 0.6f;
-		Velocity = v;
-		MoveAndSlide();
-
-		var target = FindTarget();
+		var target = Level.NearestPlayer(GlobalPosition, SightRange, true);
 		if (target != null)
 		{
-			var aim = target.GlobalPosition + new Vector3(0, 0.9f, 0);
-			if (aim.DistanceTo(GlobalPosition) > 0.1f)
-				_model.LookAt(aim, Vector3.Up);
+			var to = target.GlobalPosition + new Vector2(0, -50) - GlobalPosition;
+			_aim = Mathf.LerpAngle(_aim, to.Angle(), 1f - Mathf.Exp(-6f * delta));
 			_shootCd -= delta;
-			_charge = 1f - Mathf.Clamp(_shootCd / 0.6f, 0f, 1f);
 			if (_shootCd <= 0f)
 			{
-				_shootCd = 1.7f;
-				_charge = 0f;
-				Shoot(target, aim);
+				_shootCd = 1.9f;
+				var dir = Vector2.FromAngle(_aim);
+				Level.SpawnShot(GlobalPosition + dir * 30f, dir * ShotSpeed, false, true);
 			}
 		}
 		else
 		{
-			_charge = 0f;
+			_aim = Mathf.LerpAngle(_aim, _dir > 0 ? 0.35f : Mathf.Pi - 0.35f, 1f - Mathf.Exp(-3f * delta));
 			_shootCd = Mathf.Max(_shootCd, 0.8f);
-			if (new Vector2(v.X, v.Z).Length() > 0.1f)
-			{
-				float yaw = Mathf.Atan2(-v.X, -v.Z);
-				var r = _model.Rotation;
-				_model.Rotation = new Vector3(Mathf.Lerp(r.X, 0f, 0.1f), Mathf.LerpAngle(r.Y, yaw, 0.1f), 0f);
-			}
 		}
-	}
-
-	Player FindTarget()
-	{
-		Player best = null;
-		float bestD = Range;
-		foreach (var n in GetTree().GetNodesInGroup("player"))
-		{
-			if (n is not Player p || p.Dead || !p.Visible)
-				continue;
-			var aim = p.GlobalPosition + new Vector3(0, 0.9f, 0);
-			float d = aim.DistanceTo(GlobalPosition);
-			if (d < bestD && CanSee(aim))
-			{
-				bestD = d;
-				best = p;
-			}
-		}
-		return best;
-	}
-
-	bool CanSee(Vector3 p)
-	{
-		var q = PhysicsRayQueryParameters3D.Create(GlobalPosition, p, 1);
-		return GetWorld3D().DirectSpaceState.IntersectRay(q).Count == 0;
-	}
-
-	void Shoot(Player target, Vector3 aim)
-	{
-		float dist = GlobalPosition.DistanceTo(aim);
-		var lead = aim + target.Velocity * (dist / ShotSpeed) * 0.5f;
-		var dir = (lead - GlobalPosition).Normalized();
-		Level.SpawnShot(GlobalPosition + dir * 0.8f, dir * ShotSpeed, false, true);
+		_charge = 1f - Mathf.Clamp(_shootCd / 0.7f, 0f, 1f);
 	}
 
 	public void ApplyHit()
 	{
-		if (Dead)
+		if (State == DeadState)
 			return;
 		Hp--;
-		OnHpChanged();
+		_hurtT = 0.2f;
+		Sfx.I.Play("clank");
 		if (Hp <= 0)
-			GameState.I.AddScore(1000);
-	}
-
-	void OnHpChanged()
-	{
-		_flash = 0.2f;
-		Sfx.I.Play("clank", Volume());
-		Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.8f, 0.3f), 10, 5f);
-		_smoke.Emitting = true;
-		_smoke.Amount = Mathf.Max(_smoke.Amount, 12 * (MaxHp - Mathf.Max(Hp, 0)));
-		if (Hp > 0 || Dead)
-			return;
-		Dead = true;
-		CollisionLayer = 0;
-		_eyeLight.Visible = false;
-		_lensMat.EmissionEnergyMultiplier = 0f;
-		_flame.Visible = false;
-		Velocity = new Vector3(0, 2.5f, 0);
-		Sfx.I.Play("explode", Volume());
-		Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.5f, 0.1f), 40, 9f, 0.1f, 0.9f);
-		Kit.FloatText(GetParent(), GlobalPosition + new Vector3(0, 1f, 0), "+1000", new Color(1f, 0.9f, 0.4f), 72);
-	}
-
-	void DeadProcess(float delta)
-	{
-		_deadT += delta;
-		var v = Velocity;
-		v.Y -= 18f * delta;
-		Velocity = v;
-		GlobalPosition += v * delta;
-		_model.RotateZ(6f * delta);
-		if (_deadT > 2.2f)
 		{
-			Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.5f, 0.1f), 20, 6f);
-			QueueFree();
+			State = DeadState;
+			_fallVy = -200f;
+			Sfx.I.Play("zap");
 		}
 	}
 
-	float Volume()
-	{
-		var cam = GetViewport().GetCamera3D();
-		return cam == null ? 0f : Mathf.Clamp(-GlobalPosition.DistanceTo(cam.GlobalPosition) * 0.4f, -24f, 0f);
-	}
-
-	public Godot.Collections.Array NetState() => new() { GlobalPosition, _model.Quaternion, Hp };
+	public Godot.Collections.Array NetState() => new() { GlobalPosition, State, Hp, _charge, _aim };
 
 	public void ApplyNetState(Variant s)
 	{
 		if (s.VariantType == Variant.Type.Nil)
 		{
-			if (!Dead)
+			if (Visible)
 			{
-				Hp = 0;
-				OnHpChanged();
+				Kit.Burst(GetParent(), GlobalPosition, new Color(1f, 0.6f, 0.2f), 24, 450f, 8f);
+				Sfx.I.Play("explode", Level.VolumeAt(GlobalPosition));
 			}
+			Visible = false;
 			return;
 		}
 		var a = s.AsGodotArray();
-		_netPos = a[0].AsVector3();
-		_netQuat = a[1].AsQuaternion();
+		_netPos = a[0].AsVector2();
+		State = a[1].AsInt32();
 		int hp = a[2].AsInt32();
 		if (hp < Hp)
-		{
-			Hp = hp;
-			OnHpChanged();
-		}
+			_hurtT = 0.2f;
+		Hp = hp;
+		_charge = a[3].AsSingle();
+		_aim = a[4].AsSingle();
 	}
 
-	void AnimateParts(float delta)
+	// --- drawing ---------------------------------------------------------------------
+
+	public override void _Process(double delta)
 	{
-		if (Dead)
-		{
-			foreach (var r in _rotors)
-				r.RotateY(delta * 4f);
-			return;
-		}
-		foreach (var r in _rotors)
-			r.RotateY(delta * 38f);
-		_flame.Scale = new Vector3(1f, (float)GD.RandRange(0.75, 1.15), 1f);
-		_beacon.Visible = Mathf.PosMod(_t, 1.2f) < 0.15f;
-		// The lens brightens as it charges a shot (the host knows; puppets just pulse).
-		float glow = _host ? _charge : 0.2f + Mathf.Sin(_t * 3f) * 0.1f;
-		_lensMat.EmissionEnergyMultiplier = 3f + glow * 9f;
-		_eyeLight.LightEnergy = 1.2f + glow * 3f;
+		_smoke.Emitting = Hp < 3;
+		if (State == DeadState)
+			Rotation += (float)delta * 12f;
+		QueueRedraw();
 	}
 
-	void BuildModel()
+	public override void _Draw()
 	{
-		_model = Kit.Pivot(this);
-		_shellMat = new StandardMaterial3D
-		{
-			AlbedoColor = new Color(0.32f, 0.34f, 0.4f),
-			Metallic = 0.85f,
-			Roughness = 0.3f,
-			EmissionEnabled = true,
-			Emission = Colors.White,
-			EmissionEnergyMultiplier = 0f,
-		};
-		_lensMat = new StandardMaterial3D
-		{
-			AlbedoColor = new Color(1f, 0.2f, 0.12f),
-			EmissionEnabled = true,
-			Emission = new Color(1f, 0.15f, 0.08f),
-			EmissionEnergyMultiplier = 3f,
-			Roughness = 0.05f,
-		};
-		var dark = Kit.Col(new Color(0.12f, 0.12f, 0.15f), 0.4f, 0.6f);
-		var metal = Kit.Col(new Color(0.7f, 0.72f, 0.78f), 0.25f, 0.9f);
-		var hazard = Kit.Col(new Color(0.95f, 0.7f, 0.1f), 0.4f, 0.5f);
+		var hull = _hurtT > 0f ? Colors.White : new Color(0.6f, 0.63f, 0.7f);
+		var dark = new Color(0.25f, 0.26f, 0.3f);
+		bool dead = State == DeadState;
 
-		// Armoured ball with panel seams and a hazard-striped equator.
-		Kit.Mi(_model, Kit.Sphere(0.6f, -1f, 32), _shellMat);
-		Kit.Mi(_model, Kit.Torus(0.56f, 0.7f), hazard);
-		for (int i = 0; i < 8; i++)
+		// Rotors on struts.
+		for (int i = -1; i <= 1; i += 2)
 		{
-			float a = i * Mathf.Tau / 8f;
-			Kit.Mi(_model, Kit.Box(new Vector3(0.1f, 0.15f, 0.04f)), dark, new Vector3(Mathf.Sin(a) * 0.7f, 0, Mathf.Cos(a) * 0.7f), new Vector3(0, a, 0));
-		}
-		Kit.Mi(_model, Kit.Torus(0.595f, 0.615f), dark, null, new Vector3(0, 0, Mathf.Pi / 2));
-		Kit.Mi(_model, Kit.Cyl(0.25f, 0.42f, 0.18f, 24), dark, new Vector3(0, 0.52f, 0));
-
-		// Big eye: socket, iris ring, glowing lens, angry armoured brow.
-		Kit.Mi(_model, Kit.Cyl(0.3f, 0.3f, 0.16f, 24), dark, new Vector3(0, 0.05f, -0.52f), new Vector3(Mathf.Pi / 2, 0, 0));
-		Kit.Mi(_model, Kit.Torus(0.17f, 0.24f), metal, new Vector3(0, 0.05f, -0.6f), new Vector3(Mathf.Pi / 2, 0, 0));
-		Kit.Mi(_model, Kit.Sphere(0.18f), _lensMat, new Vector3(0, 0.05f, -0.58f));
-		Kit.Mi(_model, Kit.Sphere(0.07f), Kit.Col(new Color(0.05f, 0.02f, 0.02f), 0.1f), new Vector3(0, 0.05f, -0.73f), null, new Vector3(1f, 1f, 0.4f));
-		Kit.Mi(_model, Kit.Box(new Vector3(0.7f, 0.12f, 0.3f)), _shellMat, new Vector3(0, 0.34f, -0.48f), new Vector3(0.45f, 0, 0));
-		// twin barrels under the eye
-		foreach (float side in new[] { -1f, 1f })
-		{
-			Kit.Mi(_model, Kit.Cyl(0.05f, 0.05f, 0.45f, 12), dark, new Vector3(side * 0.16f, -0.32f, -0.5f), new Vector3(Mathf.Pi / 2, 0, 0));
-			Kit.Mi(_model, Kit.Torus(0.035f, 0.06f), Kit.Glow(new Color(1f, 0.4f, 0.1f), 2f), new Vector3(side * 0.16f, -0.32f, -0.73f), new Vector3(Mathf.Pi / 2, 0, 0));
+			var hub = new Vector2(i * 30, -26);
+			DrawLine(new Vector2(i * 18, -12), hub, Kit.Ink, 6f, true);
+			DrawLine(new Vector2(i * 18, -12), hub, dark, 3f, true);
+			float blade = dead ? 18f : Mathf.Abs(Mathf.Sin(_t * 38f + i)) * 22f + 3f;
+			Kit.Ellipse(this, hub, new Vector2(blade, 3f), new Color(0.8f, 0.85f, 0.9f, 0.75f), 1.5f);
+			Kit.Circle(this, hub, 3.5f, dark, 1.5f);
 		}
 
-		// Side rotor pods with spinning blades.
-		for (int i = 0; i < 2; i++)
+		// Thruster flame.
+		if (!dead)
 		{
-			float side = i == 0 ? -1f : 1f;
-			var arm = Kit.Pivot(_model, new Vector3(side * 0.6f, 0.15f, 0.1f));
-			Kit.Mi(arm, Kit.Box(new Vector3(0.36f, 0.08f, 0.14f)), dark, new Vector3(side * 0.15f, 0, 0));
-			var pod = Kit.Pivot(arm, new Vector3(side * 0.42f, 0.05f, 0));
-			Kit.Mi(pod, Kit.Torus(0.3f, 0.36f), hazard);
-			Kit.Mi(pod, Kit.Cyl(0.06f, 0.06f, 0.14f), metal);
-			_rotors[i] = Kit.Pivot(pod, new Vector3(0, 0.05f, 0));
-			for (int b = 0; b < 3; b++)
-				Kit.Mi(_rotors[i], Kit.Box(new Vector3(0.55f, 0.015f, 0.07f)), Kit.Col(new Color(0.25f, 0.27f, 0.3f), 0.4f, 0.7f), null, new Vector3(0.12f, b * Mathf.Tau / 3f, 0));
+			float f = 14f + Mathf.Sin(_t * 30f) * 5f;
+			DrawColoredPolygon(new[] { new Vector2(-8, 18), new Vector2(0, 18 + f), new Vector2(8, 18) }, new Color(0.4f, 0.8f, 1f, 0.85f));
+			DrawColoredPolygon(new[] { new Vector2(-4, 18), new Vector2(0, 12 + f), new Vector2(4, 18) }, new Color(0.9f, 1f, 1f));
 		}
 
-		// Antenna with a blinking beacon.
-		Kit.Mi(_model, Kit.Cyl(0.02f, 0.02f, 0.4f), metal, new Vector3(0.15f, 0.8f, 0.15f));
-		Kit.Mi(_model, Kit.Sphere(0.04f), metal, new Vector3(0.15f, 1.0f, 0.15f));
-		_beacon = Kit.Mi(_model, Kit.Sphere(0.06f), Kit.Glow(new Color(1f, 0.2f, 0.2f), 6f), new Vector3(0.15f, 1.02f, 0.15f));
-		_eyeLight = Kit.Light(_model, new Color(1f, 0.2f, 0.1f), 4f, 1.5f, new Vector3(0, 0, -0.9f));
+		// Hull with an armoured brow.
+		Kit.Ellipse(this, Vector2.Zero, new Vector2(34, 21), hull, 3f);
+		Kit.RoundRect(this, new Rect2(-10, 12, 20, 8), 3f, dark, 2.5f);
+		Kit.Poly(this, new[] { new Vector2(-30, -6), new Vector2(-20, -20), new Vector2(20, -20), new Vector2(30, -6), new Vector2(0, -10) }, hull.Darkened(0.25f), 2.5f);
+		DrawArc(Vector2.Zero, 28f, 0.3f, 2.8f, 16, new Color(1, 1, 1, 0.25f), 3f, true);
 
-		// Thruster underneath.
-		Kit.Mi(this, Kit.Cyl(0.18f, 0.26f, 0.22f), dark, new Vector3(0, -0.65f, 0));
-		_flame = Kit.Pivot(this, new Vector3(0, -0.75f, 0));
-		var flame = Kit.Mi(_flame, Kit.Cyl(0.18f, 0f, 0.55f), Kit.Glow(new Color(1f, 0.55f, 0.1f), 4f), new Vector3(0, -0.27f, 0));
-		flame.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
-		Kit.Halo(_flame, new Color(1f, 0.55f, 0.2f, 0.6f), 1.1f, new Vector3(0, -0.2f, 0));
+		// Lens that brightens as it charges a shot.
+		var lensPos = Vector2.FromAngle(_aim) * new Vector2(16, 8) + new Vector2(0, 2);
+		var lens = new Color(1f, 0.25f, 0.2f).Lerp(new Color(1f, 0.95f, 0.8f), _charge);
+		if (dead)
+			lens = new Color(0.2f, 0.1f, 0.1f);
+		Kit.Circle(this, lensPos, 11f, new Color(0.12f, 0.12f, 0.16f), 2.5f);
+		DrawCircle(lensPos, 7f + _charge * 2f, lens);
+		DrawCircle(lensPos, 14f + _charge * 10f, new Color(lens, 0.18f + _charge * 0.3f));
+		DrawCircle(lensPos + new Vector2(-3, -3), 2f, new Color(1, 1, 1, 0.8f));
 
-		// Smoke once it has been hit.
-		_smoke = new CpuParticles3D
-		{
-			Mesh = Kit.Sphere(0.12f, -1f, 8),
-			MaterialOverride = Kit.Col(new Color(0.18f, 0.17f, 0.17f), 1f),
-			Amount = 12,
-			Lifetime = 1.4f,
-			Direction = Vector3.Up,
-			Spread = 20f,
-			InitialVelocityMin = 0.8f,
-			InitialVelocityMax = 1.6f,
-			Gravity = new Vector3(0, 0.5f, 0),
-			ScaleAmountMin = 0.8f,
-			ScaleAmountMax = 2.2f,
-			LocalCoords = false,
-			Emitting = false,
-			Position = new Vector3(0.2f, 0.4f, 0.2f),
-		};
-		AddChild(_smoke);
+		// Beacon.
+		bool on = Mathf.PosMod(_t, 1f) < 0.25f && !dead;
+		Kit.Circle(this, new Vector2(0, -22), 4f, on ? new Color(1f, 0.3f, 0.2f) : new Color(0.4f, 0.12f, 0.1f), 2f);
+		if (on)
+			DrawCircle(new Vector2(0, -22), 12f, new Color(1f, 0.3f, 0.2f, 0.3f));
 	}
 }

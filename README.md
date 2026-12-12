@@ -1,8 +1,9 @@
 # Pogo Patrol 2K27
 
-A 3D canyon platformer in Godot 4.7 (.NET / C#) with LAN co-op for up to 4 players.
-Pogo-stick across acid, zap glorbs and sentry drones, collect keycards and the four
-missing parts of the STAR HOPPER, then blast off.
+A side-scrolling pogo platformer in Godot 4.7 (.NET / C#) with LAN co-op for up to 4
+players. Run, jump and pogo across an alien canyon, stun glorbs, dodge klankers and
+sentry drones, collect keycards to open the blast doors, find the four missing parts of
+the STAR HOPPER and blast off.
 
 ## Setup
 
@@ -12,13 +13,18 @@ missing parts of the STAR HOPPER, then blast off.
    profiles use it), e.g.
    `setx GODOT "%LOCALAPPDATA%\Microsoft\WinGet\Packages\GodotEngine.GodotEngine.Mono_Microsoft.Winget.Source_8wekyb3d8bbwe\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64.exe"`
 3. Open `Keen2k27.sln` in Visual Studio or Rider and run the **Play** profile, or open
-   `project.godot` in Godot and press F5. On a fresh clone, run the **Editor** profile
-   once (or open the project in Godot) so it imports the textures.
+   `project.godot` in Godot and press F5. On a fresh clone or after pulling new art, run
+   the **Editor** profile once (or `& $env:GODOT --path . --headless --import`) so Godot
+   imports the images.
 
 ## Controls
 
-WASD move · mouse / Q E camera · Space jump · Shift pogo (hold Space on the bounce for a
-super bounce) · click / F fire · Esc menu. Gamepads work too.
+A D / arrows move · Space (or Z) jump · Shift (or X) pogo, hold Space on the bounce for a
+super bounce · Ctrl / F / click fire, hold W / Up to aim up · S + Space drops through
+metal ledges · Esc menu. Gamepads work too.
+
+Glorbs only shove you around; jump on one to stun it. Klankers, drones, drone shots,
+acid and crystal spikes cost a life. You can bounce off a klanker's head.
 
 ## Multiplayer
 
@@ -29,16 +35,26 @@ through Windows Firewall on the host.
 ## Code map
 
 - `scripts/Main.cs` - menus, lobby, round flow, debug switches (`--selftest`, `--autostart`, ...)
-- `scripts/Level.cs` - builds the level and is the network hub (all RPCs go through it)
-- `scripts/Player.cs`, `Glorb.cs`, `Sentry.cs`, `Projectile.cs` - characters and combat
-- `scripts/Pickup.cs`, `Door.cs`, `Rocket.cs`, `MovingPlatform.cs`, `Props.cs` - level objects
+- `scripts/LevelMap.cs` - the level layout (tile grid plus things to spawn)
+- `scripts/Level.cs` - builds the level, camera, parallax backdrop and decor; the network hub (all RPCs go through it)
+- `scripts/Terrain.cs` - draws the painted rock tiles and builds the collision
+- `scripts/Player.cs` - the hero: movement, pogo, blaster, network sync and the drawn character
+- `scripts/Glorb.cs`, `Klanker.cs`, `Sentry.cs`, `Projectile.cs` - enemies and combat
+- `scripts/Pickup.cs`, `LevelObjects.cs` (doors, hover platforms, acid, checkpoints), `Rocket.cs`
 - `scripts/GameState.cs`, `Net.cs`, `Sfx.cs` - autoloads (team state, LAN, synthesized sounds)
-- `scripts/Hud.cs`, `CameraRig.cs`, `Kit.cs` - HUD and radar, camera, mesh/material helpers
+- `scripts/Hud.cs`, `Kit.cs` - HUD and radar, drawing helpers
 
 ## Art
 
-The textures in `assets/textures` (rock, cliff, mesa, ground, acid, rust, the metal
-deck and the sky with its moons) are cut from the concept images.
-`tools/make_assets.py` rebuilds them:
-`py -I tools/make_assets.py <folder with the source jpegs> assets` (needs Pillow and
-numpy). The source images are expected as `gameplay.jpeg` and `rocket_scene.jpeg`.
+The scenery, props and pickups come from the concept images: the starry sky with its
+moons and the distant canyon with the alien spires (`assets/bg`), the sandstone rock, the
+ground, the acid, the rusty pipes and metal deck (`assets/textures`), and the crystals,
+hover platform, keycards, soda can, lollipop and chocolate bar (`assets/sprites`). The
+characters (the hero, glorbs, klankers and drones) and the STAR HOPPER are original and
+drawn in code.
+
+To rebuild the images from the source jpegs (saved as `gameplay.jpeg` and
+`rocket_scene.jpeg`), with Pillow, numpy and scipy installed:
+
+    py -I tools/make_assets.py <folder with the jpegs> assets
+    py -I tools/make_sprites.py <folder with the jpegs> assets

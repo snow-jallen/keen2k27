@@ -12,6 +12,7 @@ public partial class Hud : CanvasLayer
 {
 	public Player Player;
 
+	public const string Help = "A D / ARROWS move · SPACE jump · SHIFT pogo (hold SPACE for a super bounce) · CTRL / F fire (hold W / UP to aim up) · S+SPACE drop through · ESC menu";
 	public static readonly Color Frame = new(0.35f, 0.8f, 1f, 0.9f);
 	static readonly Color PanelBg = new(0.04f, 0.09f, 0.18f, 0.78f);
 	static readonly Color Cyan = new(0.45f, 0.9f, 1f);
@@ -39,7 +40,7 @@ public partial class Hud : CanvasLayer
 	public override void _Ready()
 	{
 		Layer = 5;
-		_font = new SystemFont { FontNames = new[] { "Bahnschrift", "Segoe UI", "Arial" }, FontWeight = 700 };
+		_font = Kit.Font;
 		var root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
 		root.SetAnchorsPreset(Control.LayoutPreset.FullRect);
 		AddChild(root);
@@ -170,11 +171,13 @@ public partial class Hud : CanvasLayer
 		root.AddChild(_msg);
 
 		// Bottom-left: controls help.
-		_help = MakeLabel("WASD move · MOUSE / Q E camera · SPACE jump · SHIFT pogo (hold SPACE = super bounce) · CLICK / F fire · ESC menu", 18, new Color(0.9f, 0.9f, 0.9f));
+		_help = MakeLabel(Help, 18, new Color(0.9f, 0.9f, 0.9f));
+		_help.AutowrapMode = TextServer.AutowrapMode.WordSmart;
 		_help.AnchorTop = 1f;
 		_help.AnchorBottom = 1f;
 		_help.OffsetLeft = 20;
-		_help.OffsetTop = -44;
+		_help.OffsetRight = 760;
+		_help.OffsetTop = -70;
 		root.AddChild(_help);
 
 		GameState.I.Changed += Refresh;
@@ -308,11 +311,11 @@ public partial class Hud : CanvasLayer
 
 }
 
-/// <summary>Round radar like the concept HUD: enemies, keycards, ship parts and teammates.</summary>
+/// <summary>Round radar like the concept HUD: enemies, keycards, doors, ship parts and teammates (up is up).</summary>
 public partial class Radar : Control
 {
 	public Hud HudRef;
-	const float Range = 45f;
+	const float Range = 1800f;
 	float _sweep;
 
 	public Radar() => MouseFilter = MouseFilterEnum.Ignore;
@@ -341,18 +344,12 @@ public partial class Radar : Control
 		DrawArc(c, R, 0, Mathf.Tau, 64, Hud.Frame, 3f, true);
 
 		var player = HudRef.Player;
-		var cam = GetViewport().GetCamera3D();
-		if (player != null && IsInstanceValid(player) && player.Level != null && cam != null)
+		if (player != null && IsInstanceValid(player) && player.Level != null)
 		{
-			var fwd = -cam.GlobalBasis.Z;
-			fwd.Y = 0f;
-			fwd = fwd.LengthSquared() > 0.001f ? fwd.Normalized() : Vector3.Forward;
-			var right = new Vector3(-fwd.Z, 0, fwd.X);
-			var origin = player.GlobalPosition;
-			Vector2? Map(Vector3 p)
+			var origin = player.GlobalPosition + new Vector2(0, -50);
+			Vector2? Map(Vector2 p)
 			{
-				var d = p - origin;
-				var v = new Vector2(d.Dot(right), -d.Dot(fwd)) / Range * R;
+				var v = (p - origin) / Range * R;
 				return v.Length() > R - 6f ? null : c + v;
 			}
 			var level = player.Level;
@@ -374,15 +371,21 @@ public partial class Radar : Control
 				if (Map(e.GlobalPosition) is Vector2 q)
 					DrawCircle(q, 4f, new Color(1f, 0.3f, 0.25f));
 			}
-			if (Map(level.Rocket.GlobalPosition) is Vector2 rq)
+			foreach (var d in level.Doors)
+			{
+				if (!d.Opened && Map(d.GlobalPosition + new Vector2(0, d.Cells * Kit.T / 2f)) is Vector2 q)
+					DrawRect(new Rect2(q - new Vector2(2, 7), new Vector2(4, 14)), Pickup.KeyColors[d.KeyColor]);
+			}
+			if (Map(level.Rocket.GlobalPosition + new Vector2(0, -150)) is Vector2 rq)
 				DrawRect(new Rect2(rq - new Vector2(5, 5), new Vector2(10, 10)), new Color(1f, 0.85f, 0.3f));
 			foreach (var n in GetTree().GetNodesInGroup("player"))
 			{
-				if (n is Player other && other != player && Map(other.GlobalPosition) is Vector2 q)
+				if (n is Player other && other != player && Map(other.GlobalPosition + new Vector2(0, -50)) is Vector2 q)
 					DrawCircle(q, 5f, Player.SuitColors[other.ColorIndex % Player.SuitColors.Length]);
 			}
 		}
-		// You are the arrow in the middle, always pointing where the camera looks.
-		DrawColoredPolygon(new[] { c + new Vector2(0, -11), c + new Vector2(8, 8), c + new Vector2(0, 3), c + new Vector2(-8, 8) }, Colors.White);
+		// You are the arrow in the middle, pointing the way you face.
+		float f = player != null && IsInstanceValid(player) ? player.Facing : 1f;
+		DrawColoredPolygon(new[] { c + new Vector2(11 * f, 0), c + new Vector2(-8 * f, 8), c + new Vector2(-3 * f, 0), c + new Vector2(-8 * f, -8) }, Colors.White);
 	}
 }

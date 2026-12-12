@@ -13,8 +13,8 @@ namespace PogoPatrol;
 ///   --host               host a LAN game
 ///   --join=IP            join a LAN game directly
 ///   --browse             open the LAN game browser
-///   --warp=x,y,z --yaw=deg --pogo   place the local player
-///   --gallery            pose a glorb and a drone in front of the camera
+///   --warp=x,y --pogo    place the local player (tile coordinates)
+///   --gallery            pose a glorb, a klanker and a drone next to the player
 ///   --shot=file.png [--shotdelay=s]  save a screenshot and quit
 ///   --selftest           scripted solo playthrough; prints SELFTEST PASS/FAIL
 ///   --nettest            client: grab the red keycard via the host, then report
@@ -90,16 +90,14 @@ public partial class Main : Node
 
 	static void SetupInput()
 	{
-		Action("move_forward", Key(Godot.Key.W), Key(Godot.Key.Up), Axis(JoyAxis.LeftY, -1f));
-		Action("move_back", Key(Godot.Key.S), Key(Godot.Key.Down), Axis(JoyAxis.LeftY, 1f));
-		Action("move_left", Key(Godot.Key.A), Key(Godot.Key.Left), Axis(JoyAxis.LeftX, -1f));
-		Action("move_right", Key(Godot.Key.D), Key(Godot.Key.Right), Axis(JoyAxis.LeftX, 1f));
-		Action("jump", Key(Godot.Key.Space), Joy(JoyButton.A));
-		Action("pogo", Key(Godot.Key.Shift), Key(Godot.Key.Alt), Joy(JoyButton.B));
-		Action("fire", new InputEventMouseButton { ButtonIndex = MouseButton.Left }, Key(Godot.Key.Ctrl), Key(Godot.Key.F),
+		Action("look_up", Key(Godot.Key.W), Key(Godot.Key.Up), Axis(JoyAxis.LeftY, -1f), Joy(JoyButton.DpadUp));
+		Action("look_down", Key(Godot.Key.S), Key(Godot.Key.Down), Axis(JoyAxis.LeftY, 1f), Joy(JoyButton.DpadDown));
+		Action("move_left", Key(Godot.Key.A), Key(Godot.Key.Left), Axis(JoyAxis.LeftX, -1f), Joy(JoyButton.DpadLeft));
+		Action("move_right", Key(Godot.Key.D), Key(Godot.Key.Right), Axis(JoyAxis.LeftX, 1f), Joy(JoyButton.DpadRight));
+		Action("jump", Key(Godot.Key.Space), Key(Godot.Key.Z), Joy(JoyButton.A));
+		Action("pogo", Key(Godot.Key.Shift), Key(Godot.Key.Alt), Key(Godot.Key.X), Joy(JoyButton.B));
+		Action("fire", new InputEventMouseButton { ButtonIndex = MouseButton.Left }, Key(Godot.Key.Ctrl), Key(Godot.Key.F), Key(Godot.Key.C),
 			Joy(JoyButton.X), Axis(JoyAxis.TriggerRight, 1f));
-		Action("cam_left", Key(Godot.Key.Q), Joy(JoyButton.LeftShoulder));
-		Action("cam_right", Key(Godot.Key.E), Joy(JoyButton.RightShoulder));
 	}
 
 	static void Action(string action, params InputEvent[] events)
@@ -139,7 +137,6 @@ public partial class Main : Node
 		Net.I.StopListening();
 		Net.I.Leave();
 		GetTree().Paused = false;
-		Input.MouseMode = Input.MouseModeEnum.Visible;
 		_hud.Visible = false;
 		NewLevel(false);
 		_status = msg;
@@ -223,9 +220,8 @@ public partial class Main : Node
 		_hud.StartRound();
 		_state = State.Playing;
 		_endReady = false;
-		Input.MouseMode = Input.MouseModeEnum.Captured;
 		Sfx.I.Play("start");
-		GameState.I.Say("Your ship, the STAR HOPPER, is missing 4 parts.\nFind them and bring them back to the ship!");
+		GameState.I.Say("Your ship, the STAR HOPPER, crash-landed at the far end of the canyon\nand lost 4 parts on the way down. Find them and fly home!");
 		ApplyDebugArgs();
 	}
 
@@ -239,7 +235,6 @@ public partial class Main : Node
 				GetTree().Paused = true;
 			if (p != null)
 				p.ControlsEnabled = false;
-			Input.MouseMode = Input.MouseModeEnum.Visible;
 			ShowScreen("PAUSED", new Line[]
 			{
 				new("[ESC]  resume", 34, Colors.White),
@@ -252,7 +247,6 @@ public partial class Main : Node
 			GetTree().Paused = false;
 			if (p != null)
 				p.ControlsEnabled = true;
-			Input.MouseMode = Input.MouseModeEnum.Captured;
 			ClearOverlay();
 		}
 	}
@@ -262,7 +256,6 @@ public partial class Main : Node
 		_state = State.Win;
 		_endReady = false;
 		ClearOverlay();
-		Input.MouseMode = Input.MouseModeEnum.Visible;
 		await Wait(5f);
 		if (_state != State.Win)
 			return;
@@ -281,7 +274,6 @@ public partial class Main : Node
 		_endReady = false;
 		if (_level.LocalPlayer != null)
 			_level.LocalPlayer.ControlsEnabled = false;
-		Input.MouseMode = Input.MouseModeEnum.Visible;
 		await Wait(1.5f);
 		if (_state != State.GameOver)
 			return;
@@ -313,8 +305,6 @@ public partial class Main : Node
 		}
 		if (e is InputEventKey k && k.Pressed && !k.Echo)
 			MenuKey(k.PhysicalKeycode);
-		else if (_state == State.Playing && e is InputEventMouseButton mb && mb.Pressed && Input.MouseMode != Input.MouseModeEnum.Captured)
-			Input.MouseMode = Input.MouseModeEnum.Captured;
 	}
 
 	void MenuKey(Key k)
@@ -437,8 +427,8 @@ public partial class Main : Node
 			new("[2]  HOST LAN GAME", 38, Colors.White),
 			new("[3]  JOIN LAN GAME", 38, Colors.White),
 			new("", 24, Colors.White),
-			new("Recover the 4 lost parts of your ship, the STAR HOPPER, and blast off!", 22, new Color(0.9f, 0.9f, 0.9f)),
-			new("WASD move · Mouse / Q E camera · SPACE jump · SHIFT pogo · CLICK / F fire · ESC menu", 20, new Color(0.8f, 0.85f, 0.9f)),
+			new("Pogo across the canyon, find the 4 lost parts of the STAR HOPPER, and blast off!", 22, new Color(0.9f, 0.9f, 0.9f)),
+			new(Hud.Help, 20, new Color(0.8f, 0.85f, 0.9f)),
 			new("", 10, Colors.White),
 			new(_status != "" ? _status : " ", 24, new Color(1f, 0.55f, 0.45f)),
 		});
@@ -523,22 +513,21 @@ public partial class Main : Node
 		if (_args.TryGetValue("warp", out var warp))
 		{
 			var c = warp.Split(',');
-			p.GlobalPosition = new Vector3(c[0].ToFloat(), c[1].ToFloat(), c[2].ToFloat());
+			p.GlobalPosition = new Vector2((c[0].ToFloat() + 0.5f) * Kit.T, (c[1].ToFloat() + 1f) * Kit.T);
 		}
-		if (_args.TryGetValue("yaw", out var yaw))
-			p.Rig.Yaw = Mathf.DegToRad(yaw.ToFloat());
 		if (_args.ContainsKey("pogo"))
 			p.Pogo = true;
 		if (_args.ContainsKey("gallery"))
 		{
-			// Pose a glorb and a drone right in front of the camera for close-up screenshots.
-			var fwd = p.Rig.YawBasis().Z * -1f;
-			var right = p.Rig.YawBasis().X;
-			_level.AddChild(new Glorb { Level = _level, Position = p.GlobalPosition + fwd * 2.6f - right * 1.1f });
-			var s = p.GlobalPosition + fwd * 3.2f + right * 1.3f + Vector3.Up * 1.6f;
-			_level.AddChild(new Sentry { Level = _level, Position = s, PointA = s, PointB = s });
+			// Pose one of each enemy next to the player for close-up screenshots.
+			p.Invuln = 9999f;
+			var at = p.GlobalPosition;
+			var actors = _level.GetNode("Actors");
+			actors.AddChild(new Glorb { Level = _level, Position = at + new Vector2(170, 0) });
+			actors.AddChild(new Klanker { Level = _level, Position = at + new Vector2(330, 0) });
+			var s = at + new Vector2(250, -230);
+			actors.AddChild(new Sentry { Level = _level, Position = s, Home = s, Range = 0f });
 		}
-		p.Rig.Snap();
 	}
 
 	async Task Wait(float seconds) =>
@@ -561,7 +550,7 @@ public partial class Main : Node
 		if (_level?.GetNodeOrNull("Players") is Node root)
 			foreach (var n in root.GetChildren())
 				if (n is Player p)
-					players.Add($"{p.Name}{(p.IsLocal ? "*" : "")}@{p.GlobalPosition.Snapped(Vector3.One * 0.1f)}");
+					players.Add($"{p.Name}{(p.IsLocal ? "*" : "")}@{p.GlobalPosition.Snapped(Vector2.One)}");
 		var gs = GameState.I;
 		GD.Print($"NETLOG me={Net.I.MyId()} host={Net.I.IsHost()} state={_state} players=[{string.Join(", ", players)}] " +
 			$"keys=[{string.Join(",", gs.Keys)}] score={gs.Score} lives={gs.Lives} lan_hosts=[{string.Join(",", Net.I.Hosts.Keys)}]");
@@ -575,32 +564,37 @@ public partial class Main : Node
 		p.Invuln = 9999f;
 
 		// Blaster knocks out a glorb.
-		var g = (Glorb)_level.Enemies[0];
-		p.GlobalPosition = g.GlobalPosition + new Vector3(0, 0.2f, 4);
-		p.Velocity = Vector3.Zero;
-		await Wait(0.1f);
-		p.FaceTowards(g.GlobalPosition);
-		p.Fire();
+		var g = _level.Enemies.OfType<Glorb>().First();
+		g.Stomp(); // stunned glorbs stop hopping, so the shot can't miss
 		await Wait(0.8f);
+		p.Facing = -1;
+		p.GlobalPosition = g.GlobalPosition + new Vector2(220, 0);
+		p.Velocity = Vector2.Zero;
+		await Wait(0.05f);
+		p.Fire();
+		await Wait(0.6f);
 		if (IsInstanceValid(g) && g.Alive())
 			fails.Add("blaster did not knock out a glorb");
 
-		// Three hits take down a sentry.
+		// Two hits scrap a klanker, three take down a sentry.
+		var k = _level.Enemies.OfType<Klanker>().First();
+		for (int i = 0; i < 2; i++)
+			_level.Request("hit", k.Idx);
 		var s = _level.Enemies.OfType<Sentry>().First();
 		for (int i = 0; i < 3; i++)
 			_level.Request("hit", s.Idx);
 		await Wait(0.3f);
-		if (s.Alive())
-			fails.Add("sentry survived three hits");
+		if (k.Alive() || s.Alive())
+			fails.Add($"klanker alive={k.Alive()} sentry alive={s.Alive()} after their hits");
 
 		// Collect every keycard and ship part.
 		foreach (var pk in _level.Pickups.Where(x => x.PickupKind is Pickup.Kind.Key or Pickup.Kind.Part))
 		{
-			p.GlobalPosition = pk.GlobalPosition - new Vector3(0, 0.5f, 0);
-			p.Velocity = Vector3.Zero;
+			p.GlobalPosition = pk.GlobalPosition + new Vector2(0, 40);
+			p.Velocity = Vector2.Zero;
 			await Wait(0.25f);
 			if (!pk.Taken)
-				fails.Add($"could not collect {pk.Name}");
+				fails.Add($"could not collect {pk.PickupKind} {pk.KeyColor}{pk.PartIndex}");
 		}
 		if (GameState.I.Parts != 4 || GameState.I.Keys.Count != 3)
 			fails.Add($"team state wrong: parts={GameState.I.Parts} keys={string.Join(",", GameState.I.Keys)}");
@@ -608,24 +602,26 @@ public partial class Main : Node
 		// Doors open with the keycards.
 		foreach (var d in _level.Doors)
 		{
-			p.GlobalPosition = d.GlobalPosition + new Vector3(0, -2.5f, 3f);
-			p.Velocity = Vector3.Zero;
+			p.GlobalPosition = d.GlobalPosition + new Vector2(-60, d.Cells * Kit.T);
+			p.Velocity = Vector2.Zero;
 			await Wait(0.4f);
 			if (!d.Opened)
 				fails.Add($"{d.KeyColor} door did not open");
 		}
 
-		// Dying costs a life and respawns at the checkpoint.
+		// Acid costs a life and respawns at the checkpoint.
 		int lives = GameState.I.Lives;
-		p.Die(true, "selftest");
-		await Wait(2.2f);
+		p.Invuln = 0f;
+		p.GlobalPosition = new Vector2(64 * Kit.T, 24 * Kit.T);
+		p.Velocity = Vector2.Zero;
+		await Wait(2.4f);
 		if (GameState.I.Lives != lives - 1 || p.Dead)
-			fails.Add($"death/respawn failed (lives {lives} -> {GameState.I.Lives}, dead={p.Dead})");
+			fails.Add($"acid death/respawn failed (lives {lives} -> {GameState.I.Lives}, dead={p.Dead})");
 		p.Invuln = 9999f;
 
 		// Board the ship to win.
-		p.GlobalPosition = _level.Rocket.ToGlobal(new Vector3(0, 0.2f, -3));
-		p.Velocity = Vector3.Zero;
+		p.GlobalPosition = _level.Rocket.GlobalPosition;
+		p.Velocity = Vector2.Zero;
 		await Wait(0.6f);
 		if (_state != State.Win)
 			fails.Add("boarding the rocket did not win");
@@ -649,8 +645,8 @@ public partial class Main : Node
 		}
 		p.Invuln = 9999f;
 		var key = _level.Pickups.First(x => x.PickupKind == Pickup.Kind.Key && x.KeyColor == "red");
-		p.GlobalPosition = key.GlobalPosition - new Vector3(0, 0.5f, 0);
-		p.Velocity = Vector3.Zero;
+		p.GlobalPosition = key.GlobalPosition + new Vector2(0, 40);
+		p.Velocity = Vector2.Zero;
 		await Wait(1.5f);
 		bool ok = key.Taken && GameState.I.Keys.Contains("red");
 		GD.Print($"NETTEST {(ok ? "PASS" : "FAIL")}: red key taken={key.Taken} team keys=[{string.Join(",", GameState.I.Keys)}] peers=[{string.Join(",", Net.I.AllIds())}]");

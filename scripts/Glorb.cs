@@ -3,361 +3,288 @@ using Godot;
 namespace PogoPatrol;
 
 /// <summary>
-/// Hopping jelly alien. Harmless but pushy: it shoves players around and can be
-/// stunned with a stomp or knocked out with the blaster.
+/// Hopping jelly alien. Harmless but pushy: it shoves players around, can be
+/// stunned with a stomp, and the blaster knocks it out.
 /// </summary>
-public partial class Glorb : CharacterBody3D, IEnemy
+public partial class Glorb : CharacterBody2D, IEnemy
 {
 	public const int Roam = 0;
 	public const int Stunned = 1;
 	public const int DeadState = 2;
-	const float Gravity = 24f;
+	const float Gravity = 2200f;
 
 	public int Idx { get; set; } = -1;
 	public Level Level { get; set; }
 	public int State = Roam;
 
 	bool _host = true;
-	Vector3 _home;
+	int _dir = -1;
 	float _hopT;
 	float _stunT;
 	float _deadT;
 	float _squash;
-	float _faceYaw;
-	Vector3 _netPos;
-	float _prevY;
-	bool _airborne;
-	float _clock;
-	readonly RandomNumberGenerator _rng = new();
-	Node3D _model;
-	Node3D _stars;
-	StandardMaterial3D _bodyMat;
-	StandardMaterial3D _coreMat;
-	readonly Node3D[] _stalks = new Node3D[2];
-	readonly Node3D[] _eyes = new Node3D[2];
-	Node3D _mouth;
-	float _stalkAng;
+	float _t;
+	float _blinkT = 1f;
+	float _stalk;
 	float _stalkVel;
-	float _blinkT = 1.5f;
+	float _prevVy;
+	Vector2 _netPos;
+	readonly RandomNumberGenerator _rng = new();
 
 	public override void _Ready()
 	{
 		AddToGroup("enemy");
-		AddToGroup("glorb");
+		CollisionLayer = Kit.EnemyLayer;
+		CollisionMask = Kit.WorldLayer | Kit.LedgeLayer;
+		AddChild(new CollisionShape2D { Shape = new RectangleShape2D { Size = new Vector2(46, 42) }, Position = new Vector2(0, -21) });
 		_host = Multiplayer.IsServer();
-		CollisionLayer = 4;
-		CollisionMask = _host ? 1u | 4u : 0u;
-		AddChild(new CollisionShape3D
-		{
-			Shape = new SphereShape3D { Radius = 0.5f },
-			Position = new Vector3(0, 0.5f, 0),
-		});
-		_home = GlobalPosition;
+		_rng.Seed = (ulong)(Idx * 7919 + 17);
+		_hopT = _rng.RandfRange(0.3f, 1.4f);
+		_t = _rng.RandfRange(0f, 10f);
 		_netPos = GlobalPosition;
-		_prevY = GlobalPosition.Y;
-		_rng.Randomize();
-		_hopT = _rng.RandfRange(0.3f, 2f);
-		_faceYaw = _rng.Randf() * Mathf.Tau;
-		_clock = _rng.Randf() * 10f;
-		BuildModel();
+		ZIndex = 4;
 	}
 
 	public bool Alive() => State != DeadState;
 
-	public Vector3 AimPoint() => GlobalPosition + new Vector3(0, 0.5f, 0);
+	public Rect2 Hitbox() => new(GlobalPosition - new Vector2(26, 64), new Vector2(52, 64));
 
 	public override void _PhysicsProcess(double deltaD)
 	{
 		float delta = (float)deltaD;
-		_clock += delta;
-		if (_host)
-			HostProcess(delta);
-		else
-			PuppetProcess(delta);
-		if (State == DeadState)
+		_t += delta;
+		if (!_host)
 		{
-			_deadT += delta;
-			if (_deadT > 5f)
-				QueueFree();
+			var prev = GlobalPosition;
+			GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 200f ? _netPos : GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-16f * delta));
+			Velocity = (GlobalPosition - prev) / Mathf.Max(delta, 0.001f);
+			Landing();
+			return;
 		}
-		Animate(delta);
-	}
-
-	void HostProcess(float delta)
-	{
-		bool onFloor = IsOnFloor();
 		var v = Velocity;
-		v.Y -= Gravity * delta;
+		v.Y = Mathf.Min(v.Y + Gravity * delta, 1400f);
 		switch (State)
 		{
 			case Roam:
-				_hopT -= delta;
-				if (onFloor)
+				if (IsOnFloor())
 				{
-					v.X = Mathf.MoveToward(v.X, 0f, 20f * delta);
-					v.Z = Mathf.MoveToward(v.Z, 0f, 20f * delta);
+					v.X = Mathf.MoveToward(v.X, 0f, 1800f * delta);
+					_hopT -= delta;
 					if (_hopT <= 0f)
-						v = Hop();
+					{
+						var target = Level.NearestPlayer(GlobalPosition, 640f);
+						if (target != null)
+							_dir = target.GlobalPosition.X < GlobalPosition.X ? -1 : 1;
+						else if (_rng.Randf() < 0.3f)
+							_dir = -_dir;
+						v = new Vector2(_dir * _rng.RandfRange(140f, 200f), -_rng.RandfRange(520f, 680f));
+						_hopT = _rng.RandfRange(0.45f, 1.3f);
+					}
+				}
+				if (IsOnWall())
+				{
+					_dir = -_dir;
+					v.X = _dir * Mathf.Abs(v.X);
 				}
 				break;
 			case Stunned:
-				v.X = v.Z = 0f;
+				v.X = Mathf.MoveToward(v.X, 0f, 2400f * delta);
 				_stunT -= delta;
 				if (_stunT <= 0f)
 					SetState(Roam);
 				break;
 			default:
-				v.X = v.Z = 0f;
+				v.X = Mathf.MoveToward(v.X, 0f, 2400f * delta);
+				_deadT += delta;
+				if (_deadT > 1.4f)
+					QueueFree();
 				break;
 		}
 		Velocity = v;
 		MoveAndSlide();
-		_airborne = !IsOnFloor();
-		if (GlobalPosition.Y < -20f)
+		Landing();
+		if (GlobalPosition.Y > LevelMap.H * Kit.T + 300f)
 			QueueFree();
 	}
 
-	Vector3 Hop()
+	void Landing()
 	{
-		Vector3 dir;
-		var toHome = _home - GlobalPosition;
-		toHome.Y = 0f;
-		var target = NearestPlayer();
-		if (toHome.Length() > 7f)
-		{
-			dir = toHome;
-			_hopT = 1f;
-		}
-		else if (target != null && target.GlobalPosition.DistanceTo(GlobalPosition) < 12f)
-		{
-			dir = target.GlobalPosition - GlobalPosition;
-			dir.Y = 0f;
-			_hopT = _rng.RandfRange(0.5f, 1.1f);
-		}
-		else
-		{
-			float a = _rng.Randf() * Mathf.Tau;
-			dir = new Vector3(Mathf.Sin(a), 0f, Mathf.Cos(a));
-			_hopT = _rng.RandfRange(1f, 2.5f);
-		}
-		if (dir.Length() < 0.01f)
-			dir = Vector3.Forward;
-		dir = dir.Normalized();
-		_faceYaw = Mathf.Atan2(-dir.X, -dir.Z);
-		_squash = 1f;
-		return dir * 3.5f + Vector3.Up * 6.5f;
+		if (_prevVy > 300f && Velocity.Y < 50f)
+			_squash = Mathf.Clamp(_prevVy / 900f, 0.3f, 1f);
+		_prevVy = Velocity.Y;
 	}
 
-	Player NearestPlayer()
-	{
-		Player best = null;
-		float bestD = float.MaxValue;
-		foreach (var n in GetTree().GetNodesInGroup("player"))
-		{
-			if (n is not Player p || p.Dead || !p.Visible)
-				continue;
-			float d = p.GlobalPosition.DistanceTo(GlobalPosition);
-			if (d < bestD)
-			{
-				bestD = d;
-				best = p;
-			}
-		}
-		return best;
-	}
-
-	void PuppetProcess(float delta)
-	{
-		GlobalPosition = GlobalPosition.DistanceTo(_netPos) > 6f
-			? _netPos
-			: GlobalPosition.Lerp(_netPos, 1f - Mathf.Exp(-14f * delta));
-		float vy = (GlobalPosition.Y - _prevY) / Mathf.Max(delta, 0.001f);
-		if (_airborne && Mathf.Abs(vy) < 0.3f)
-			_squash = 1f;
-		_airborne = Mathf.Abs(vy) > 0.6f;
-		_prevY = GlobalPosition.Y;
-	}
-
-	/// <summary>Host only: a player landed on us.</summary>
+	/// <summary>Host only: jumped on.</summary>
 	public void Stomp()
 	{
-		if (State != DeadState)
+		if (State == Roam)
 			SetState(Stunned);
 	}
 
-	/// <summary>Local feedback for the stomping player.</summary>
+	/// <summary>Local squish when someone lands on it.</summary>
 	public void StompFeedback()
 	{
 		_squash = 1f;
-		Sfx.I.Play("stun");
+		Sfx.I.Play("boing", -4f);
 	}
 
 	public void ApplyHit()
 	{
-		if (State == DeadState)
-			return;
-		SetState(DeadState);
-		GameState.I.AddScore(100);
+		if (State != DeadState)
+			SetState(DeadState);
 	}
 
 	void SetState(int s)
 	{
-		int old = State;
+		if (s == State)
+			return;
 		State = s;
-		_stars.Visible = s == Stunned;
 		if (s == Stunned)
 		{
-			_stunT = 3f;
+			_stunT = 4f;
+			Sfx.I.Play("stun", -4f);
 		}
-		else if (s == DeadState && old != DeadState)
+		else if (s == DeadState)
 		{
-			CollisionLayer = 0;
 			_deadT = 0f;
-			_bodyMat.AlbedoColor = new Color(0.4f, 0.3f, 0.45f, 0.9f);
-			_coreMat.EmissionEnergyMultiplier = 0f;
-			Sfx.I.Play("zap");
-			Kit.Burst(GetParent(), AimPoint(), new Color(0.9f, 0.4f, 1f), 18, 5f);
-			Kit.FloatText(GetParent(), GlobalPosition + new Vector3(0, 1.4f, 0), "+100", new Color(1f, 0.9f, 0.4f));
+			Sfx.I.Play("zap", -4f);
+			Kit.Burst(GetParent(), GlobalPosition + new Vector2(0, -24), new Color(0.4f, 1f, 0.8f), 16, 380f);
+			GetChild<CollisionShape2D>(0).SetDeferred(CollisionShape2D.PropertyName.Disabled, true);
 		}
 	}
 
-	public Godot.Collections.Array NetState() => new() { GlobalPosition, _faceYaw, State };
+	public Godot.Collections.Array NetState() => new() { GlobalPosition, _dir, State };
 
 	public void ApplyNetState(Variant s)
 	{
 		if (s.VariantType == Variant.Type.Nil)
 		{
-			if (State != DeadState)
-				SetState(DeadState);
+			SetState(DeadState);
 			return;
 		}
 		var a = s.AsGodotArray();
-		_netPos = a[0].AsVector3();
-		_faceYaw = a[1].AsSingle();
-		int st = a[2].AsInt32();
-		if (st != State)
-			SetState(st);
+		_netPos = a[0].AsVector2();
+		_dir = a[1].AsInt32();
+		SetState(a[2].AsInt32());
 	}
 
-	void Animate(float delta)
+	// --- drawing ---------------------------------------------------------------------
+
+	public override void _Process(double deltaD)
 	{
+		float delta = (float)deltaD;
 		_squash = Mathf.MoveToward(_squash, 0f, delta * 4f);
-		Vector3 target;
-		if (State == DeadState)
-		{
-			target = new Vector3(1.35f, 0.3f, 1.35f);
-			if (_deadT > 4f)
-				target *= Mathf.Max(0.01f, 5f - _deadT);
-		}
-		else if (_airborne)
-		{
-			target = new Vector3(0.88f, 1.18f, 0.88f);
-		}
-		else
-		{
-			float w = Mathf.Sin(_clock * 6f) * 0.04f;
-			target = new Vector3(1f + w, 1f - w, 1f + w);
-		}
-		target += new Vector3(_squash * 0.3f, -_squash * 0.3f, _squash * 0.3f);
-		_model.Scale = _model.Scale.Lerp(target, 1f - Mathf.Exp(-16f * delta));
-		var r = _model.Rotation;
-		r.Y = Mathf.LerpAngle(r.Y, _faceYaw, 1f - Mathf.Exp(-10f * delta));
-		_model.Rotation = r;
-		if (_stars.Visible)
-			_stars.RotateY(delta * 5f);
-
-		// Eyestalks lag behind hops and landings on a spring.
-		float stalkTarget = (_airborne ? 0.35f : 0f) - _squash * 0.5f;
-		_stalkVel += ((stalkTarget - _stalkAng) * 90f - _stalkVel * 5f) * delta;
-		_stalkAng += _stalkVel * delta;
-		for (int i = 0; i < 2; i++)
-		{
-			float side = i == 0 ? -1f : 1f;
-			_stalks[i].Rotation = new Vector3(_stalkAng, 0, -side * (0.3f + Mathf.Sin(_clock * 3f + i) * 0.06f));
-		}
-
-		// Eyes follow the camera, roll when stunned, blink now and then, close when knocked out.
-		var cam = GetViewport().GetCamera3D();
 		_blinkT -= delta;
 		if (_blinkT < -0.12f)
-			_blinkT = _rng.RandfRange(1.5f, 4f);
-		float lid = State == DeadState ? 0.12f : _blinkT < 0f ? 0.15f : 1f;
-		foreach (var e in _eyes)
-		{
-			if (State == Stunned)
-				e.Rotation = new Vector3(Mathf.Sin(_clock * 9f) * 0.6f, Mathf.Cos(_clock * 9f) * 0.6f, 0);
-			else if (cam != null && State == Roam && e.GlobalPosition.DistanceSquaredTo(cam.GlobalPosition) > 0.05f)
-				e.LookAt(cam.GlobalPosition, Vector3.Up);
-			e.Scale = new Vector3(1f, lid, 1f);
-		}
-		_mouth.Scale = new Vector3(1f, _airborne ? 1.6f : State == Stunned ? 0.5f : 1f, 1f);
-		_coreMat.EmissionEnergyMultiplier = State == DeadState ? 0f : 1.4f + Mathf.Sin(_clock * 4f) * 0.4f;
+			_blinkT = _rng.RandfRange(1.2f, 3.5f);
+		float target = -Velocity.X * 0.0012f;
+		_stalkVel += ((target - _stalk) * 140f - _stalkVel * 6f) * delta;
+		_stalk += _stalkVel * delta;
+		if (State == DeadState && !_host)
+			_deadT += delta;
+		QueueRedraw();
 	}
 
-	void BuildModel()
+	public override void _Draw()
 	{
-		_model = Kit.Pivot(this);
-		// See-through jelly with a glowing core and bubbles floating inside.
-		_bodyMat = new StandardMaterial3D
+		bool dead = State == DeadState;
+		bool stunned = State == Stunned;
+		float stretch = Mathf.Clamp(-Velocity.Y / 1500f, -0.2f, 0.35f);
+		float sx = 1f + _squash * 0.3f - stretch * 0.4f;
+		float sy = 1f - _squash * 0.3f + stretch;
+		if (dead)
 		{
-			Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-			AlbedoColor = new Color(0.78f, 0.3f, 0.95f, 0.72f),
-			Roughness = 0.12f,
-			MetallicSpecular = 0.9f,
-			ClearcoatEnabled = true,
-			RimEnabled = true,
-			Rim = 0.7f,
-			RimTint = 0.4f,
-		};
-		_coreMat = new StandardMaterial3D
-		{
-			AlbedoColor = new Color(1f, 0.5f, 0.85f),
-			EmissionEnabled = true,
-			Emission = new Color(1f, 0.35f, 0.8f),
-			EmissionEnergyMultiplier = 1.4f,
-		};
-		var white = Kit.Col(new Color(0.97f, 0.97f, 0.97f), 0.2f);
-		var black = Kit.Col(new Color(0.03f, 0.03f, 0.05f), 0.15f);
-		var spot = Kit.Col(new Color(0.5f, 0.16f, 0.7f), 0.4f);
-		var bubble = Kit.Glass(new Color(1f, 0.85f, 1f, 0.35f));
-		var body = Kit.Mi(_model, Kit.Sphere(0.55f, 0.95f, 32), _bodyMat, new Vector3(0, 0.48f, 0));
-		body.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
-		Kit.Mi(_model, Kit.Sphere(0.2f), _coreMat, new Vector3(0, 0.5f, 0.05f));
-		foreach (var (p, r) in new[] { (new Vector3(0.2f, 0.65f, 0.1f), 0.06f), (new Vector3(-0.15f, 0.35f, 0.18f), 0.05f), (new Vector3(0.05f, 0.75f, -0.15f), 0.04f) })
-			Kit.Mi(_model, Kit.Sphere(r, -1f, 10), bubble, p);
-		Kit.Mi(_model, Kit.Sphere(0.38f, 0.6f), Kit.Col(new Color(0.98f, 0.68f, 0.95f), 0.35f), new Vector3(0, 0.38f, -0.24f));
-		// freckle spots across the back
-		for (int i = 0; i < 7; i++)
-		{
-			float a = Mathf.Pi * 0.35f + i * 0.33f;
-			float h = 0.35f + (i % 3) * 0.17f;
-			float ring = Mathf.Sqrt(Mathf.Max(0f, 1f - Mathf.Pow((h - 0.48f) / 0.475f, 2f))) * 0.54f;
-			Kit.Mi(_model, Kit.Sphere(0.06f + (i % 2) * 0.025f, -1f, 10), spot, new Vector3(Mathf.Cos(a) * ring, h, Mathf.Sin(a) * ring), null, new Vector3(1f, 1f, 0.5f));
+			sx = 1.5f;
+			sy = 0.35f;
+			Modulate = new Color(1, 1, 1, Mathf.Clamp(1.4f - _deadT, 0f, 1f));
 		}
-		// mouth with a tongue and two little teeth
-		_mouth = Kit.Pivot(_model, new Vector3(0, 0.5f, -0.5f), new Vector3(0.3f, 0, 0));
-		Kit.Mi(_mouth, Kit.Sphere(0.14f, 0.09f), Kit.Col(new Color(0.2f, 0.02f, 0.1f)), null, null, new Vector3(1f, 1f, 0.5f));
-		Kit.Mi(_mouth, Kit.Sphere(0.06f), Kit.Col(new Color(1f, 0.4f, 0.5f), 0.4f), new Vector3(0, -0.02f, -0.02f), null, new Vector3(1.2f, 0.6f, 0.6f));
-		foreach (float side in new[] { -1f, 1f })
-			Kit.Mi(_mouth, Kit.Box(new Vector3(0.035f, 0.035f, 0.02f)), white, new Vector3(side * 0.04f, 0.03f, -0.03f));
-		// eyestalks: wobbly pivots with eyes that track the camera
+		float w = 25f * sx, h = 42f * sy;
+		var jelly = new Color(0.36f, 0.92f, 0.72f, 0.9f);
+		var dark = new Color(0.12f, 0.5f, 0.42f);
+
+		// Dome body: flat bottom, round top.
+		var pts = new Vector2[24];
+		for (int i = 0; i < 24; i++)
+		{
+			float a = Mathf.Pi + Mathf.Pi * i / 23f;
+			float wob = 1f + 0.04f * Mathf.Sin(_t * 6f + i);
+			pts[i] = new Vector2(Mathf.Cos(a) * w * wob, -4f + Mathf.Sin(a) * h * wob);
+		}
+		pts[0].Y = 0;
+		pts[^1].Y = 0;
+		Kit.Ellipse(this, new Vector2(-w * 0.5f, -2), new Vector2(8, 4), dark, 2f);
+		Kit.Ellipse(this, new Vector2(w * 0.5f, -2), new Vector2(8, 4), dark, 2f);
+		Kit.Poly(this, pts, jelly, 3f);
+		// Glowing core and floating bubbles.
+		float pulse = 0.75f + 0.25f * Mathf.Sin(_t * 4f);
+		DrawCircle(new Vector2(0, -h * 0.42f), 9f * sy + 2f, new Color(1f, 0.5f, 0.8f, 0.55f * pulse));
+		DrawCircle(new Vector2(0, -h * 0.42f), 5f * sy + 1f, new Color(1f, 0.85f, 0.95f, 0.8f * pulse));
+		for (int i = 0; i < 3; i++)
+		{
+			float bt = Mathf.PosMod(_t * 0.6f + i * 0.33f, 1f);
+			DrawCircle(new Vector2(-12 + i * 11, -4 - bt * h * 0.8f), 2.2f, new Color(1, 1, 1, 0.5f * (1f - bt)));
+		}
+		DrawArc(new Vector2(-w * 0.35f, -h * 0.7f), 7f, Mathf.Pi * 1.1f, Mathf.Pi * 1.6f, 8, new Color(1, 1, 1, 0.7f), 3f, true);
+
+		// Mouth facing the way it hops.
+		var mouth = new Vector2(_dir * w * 0.45f, -h * 0.3f);
+		if (dead || stunned)
+			DrawArc(mouth, 5f, Mathf.Pi + 0.4f, Mathf.Tau - 0.4f, 8, Kit.Ink, 2.5f, true);
+		else
+		{
+			Kit.Ellipse(this, mouth, new Vector2(6, 4.5f), new Color(0.35f, 0.08f, 0.15f), 2f);
+			DrawCircle(mouth + new Vector2(0, 2), 2.5f, new Color(1f, 0.45f, 0.55f));
+		}
+
+		// Eyestalks on springs.
 		for (int i = 0; i < 2; i++)
 		{
 			float side = i == 0 ? -1f : 1f;
-			_stalks[i] = Kit.Pivot(_model, new Vector3(side * 0.14f, 0.85f, -0.05f));
-			Kit.Mi(_stalks[i], Kit.Cyl(0.035f, 0.05f, 0.5f), _bodyMat, new Vector3(0, 0.25f, 0));
-			_eyes[i] = Kit.Pivot(_stalks[i], new Vector3(0, 0.55f, 0));
-			Kit.Mi(_eyes[i], Kit.Sphere(0.15f), white);
-			Kit.Mi(_eyes[i], Kit.Sphere(0.075f), black, new Vector3(0, 0, -0.105f), null, new Vector3(1f, 1f, 0.6f));
-			Kit.Mi(_eyes[i], Kit.Sphere(0.022f), Kit.Glow(Colors.White, 1.5f), new Vector3(0.03f, 0.035f, -0.15f));
-			Kit.Mi(_model, Kit.Sphere(0.16f, 0.14f), spot, new Vector3(side * 0.25f, 0.05f, -0.12f));
+			var baseP = new Vector2(side * w * 0.38f, -h + 6f);
+			float sway = _stalk + side * 0.18f + (stunned ? Mathf.Sin(_t * 8f + i) * 0.4f : 0f);
+			var eye = baseP + new Vector2(0, dead ? -6f : -20f).Rotated(sway);
+			DrawLine(baseP, eye, Kit.Ink, 7f, true);
+			DrawLine(baseP, eye, dark.Lightened(0.2f), 3.5f, true);
+			Kit.Circle(this, eye, 7.5f, Colors.White, 2.5f);
+			if (dead)
+			{
+				DrawLine(eye - new Vector2(3.5f, 3.5f), eye + new Vector2(3.5f, 3.5f), Kit.Ink, 2f, true);
+				DrawLine(eye - new Vector2(3.5f, -3.5f), eye + new Vector2(3.5f, -3.5f), Kit.Ink, 2f, true);
+			}
+			else if (stunned)
+			{
+				DrawArc(eye, 3.5f, _t * 10f, _t * 10f + 4.5f, 10, Kit.Ink, 1.8f, true);
+			}
+			else if (_blinkT < 0f)
+			{
+				DrawLine(eye - new Vector2(5, 0), eye + new Vector2(5, 0), Kit.Ink, 2.5f, true);
+			}
+			else
+			{
+				DrawCircle(eye + new Vector2(_dir * 2.5f, 1f), 3.4f, new Color(0.3f, 0.1f, 0.4f));
+				DrawCircle(eye + new Vector2(_dir * 2.5f - 1f, 0f), 1.2f, Colors.White);
+			}
 		}
-		_stars = Kit.Pivot(_model, new Vector3(0, 1.7f, 0));
-		for (int i = 0; i < 3; i++)
+
+		// Dizzy stars.
+		if (stunned)
 		{
-			float a = i * Mathf.Tau / 3f;
-			Kit.Mi(_stars, Kit.Sphere(0.07f), Kit.Glow(new Color(1f, 0.9f, 0.2f), 3f), new Vector3(Mathf.Cos(a) * 0.35f, 0, Mathf.Sin(a) * 0.35f));
+			for (int i = 0; i < 3; i++)
+			{
+				float a = _t * 4f + i * Mathf.Tau / 3f;
+				Star(this, new Vector2(Mathf.Cos(a) * 22f, -h - 26f + Mathf.Sin(a) * 6f), 6f, new Color(1f, 0.95f, 0.4f));
+			}
 		}
-		_stars.Visible = false;
+	}
+
+	public static void Star(CanvasItem ci, Vector2 c, float r, Color col)
+	{
+		var pts = new Vector2[10];
+		for (int i = 0; i < 10; i++)
+		{
+			float a = -Mathf.Pi / 2f + i * Mathf.Pi / 5f;
+			pts[i] = c + new Vector2(Mathf.Cos(a), Mathf.Sin(a)) * (i % 2 == 0 ? r : r * 0.45f);
+		}
+		Kit.Poly(ci, pts, col, 1.5f);
 	}
 }
