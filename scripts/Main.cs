@@ -483,7 +483,7 @@ public partial class Main : Node
 			}
 			bool button = TouchControls.Active && line.Tap != null;
 			// On a touch screen the options become buttons, without the "[1]" key hints.
-			var text = button ? Regex.Replace(line.Text, @"^\[[^\]]+\]\s+", "") : line.Text;
+			var text = button ? Regex.Replace(line.Text, @"^\[[^\]]+\]\s+", "").ToUpper() : line.Text;
 			var l = _hud.MakeLabel(text, line.Size, line.Color);
 			l.HorizontalAlignment = HorizontalAlignment.Center;
 			Control hit = l;
