@@ -1,7 +1,7 @@
 .godot/
 /android/
 *.translation
-export_presets.cfg
+build/
 bin/
 obj/
 .vs/

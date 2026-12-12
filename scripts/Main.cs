@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Godot;
 
@@ -12,20 +13,23 @@ namespace PogoPatrol;
 ///   --autostart          start a round immediately (solo, or as host with --host)
 ///   --host               host a LAN game
 ///   --join=IP            join a LAN game directly
-///   --browse             open the LAN game browser
+///   --browse             open the LAN game browser (--address: the join-by-address screen)
 ///   --warp=x,y --pogo    place the local player (tile coordinates)
 ///   --gallery            pose a glorb, a klanker and a drone next to the player
 ///   --shot=file.png [--shotdelay=s]  save a screenshot and quit
 ///   --selftest           scripted solo playthrough; prints SELFTEST PASS/FAIL
 ///   --nettest            client: grab the red keycard via the host, then report
 ///   --netlog             print network status every 2 seconds
+///   --touch              show the touch controls (a --demo then taps them instead of pressing keys)
 /// </summary>
 public partial class Main : Node
 {
-	enum State { Title, Browse, Lobby, Playing, Paused, Win, GameOver }
+	enum State { Title, Browse, Address, Lobby, Playing, Paused, Win, GameOver }
 
-	/// <summary>One line on a menu screen.</summary>
-	record Line(string Text, int Size, Color Color, bool Blink = false);
+	/// <summary>One line on a menu screen. Lines with a Tap key can be clicked or tapped.</summary>
+	record Line(string Text, int Size, Color Color, bool Blink = false, Key? Tap = null);
+
+	const string LastAddressFile = "user://last_address.txt";
 
 	State _state = State.Title;
 	Level _level;
@@ -38,6 +42,9 @@ public partial class Main : Node
 	bool _endReady;
 	List<string> _browseList = new();
 	float _netlogT;
+	TouchControls _touch;
+	System.Action _screen;
+	LineEdit _address;
 
 	public override void _Ready()
 	{
@@ -48,6 +55,18 @@ public partial class Main : Node
 			var kv = a.TrimPrefix("--").Split('=', 2);
 			_args[kv[0]] = kv.Length > 1 ? kv[1] : "1";
 		}
+		TouchControls.Init(OS.HasFeature("mobile") || _args.ContainsKey("touch"));
+		var touchLayer = new CanvasLayer { Layer = 6 };
+		AddChild(touchLayer);
+		_touch = new TouchControls();
+		touchLayer.AddChild(_touch);
+		_touch.PausePressed += () => MenuKey(Godot.Key.Escape);
+		TouchControls.ActiveChanged += () =>
+		{
+			// Menus swap "[1]" key hints for buttons, so redraw the one showing.
+			if (_screen != null && _state != State.Address)
+				_screen();
+		};
 		_hud = new Hud();
 		AddChild(_hud);
 		_hud.Visible = false;
@@ -76,6 +95,8 @@ public partial class Main : Node
 			HostGame();
 		if (_args.ContainsKey("browse"))
 			Browse();
+		if (_args.ContainsKey("address"))
+			ShowAddress();
 		if (_args.TryGetValue("join", out var ip))
 			JoinGame(ip);
 		else if (_args.ContainsKey("autostart") || _args.ContainsKey("selftest"))
@@ -236,11 +257,7 @@ public partial class Main : Node
 				GetTree().Paused = true;
 			if (p != null)
 				p.ControlsEnabled = false;
-			ShowScreen("PAUSED", new Line[]
-			{
-				new("[ESC]  resume", 34, Colors.White),
-				new("[Q]  quit to title", 34, Colors.White),
-			});
+			ShowPaused();
 		}
 		else
 		{
@@ -252,6 +269,16 @@ public partial class Main : Node
 		}
 	}
 
+	void ShowPaused()
+	{
+		ShowScreen("PAUSED", new Line[]
+		{
+			new("[ESC]  resume", 34, Colors.White, Tap: Godot.Key.Escape),
+			new("[Q]  quit to title", 34, Colors.White, Tap: Godot.Key.Q),
+		});
+		_screen = ShowPaused;
+	}
+
 	async void OnWon()
 	{
 		_state = State.Win;
@@ -261,12 +288,17 @@ public partial class Main : Node
 		if (_state != State.Win)
 			return;
 		_endReady = true;
+		ShowWin();
+	}
+
+	void ShowWin()
+	{
 		ShowScreen("MISSION COMPLETE!", new Line[]
 		{
 			new("The STAR HOPPER blasts off for home.", 34, new Color(0.6f, 0.95f, 1f)),
 			new($"FINAL SCORE  {GameState.I.Score:N0}", 48, new Color(1f, 0.95f, 0.6f)),
-			new(EndPrompt(), 30, Colors.White, true),
-		});
+		}.Concat(EndPrompt()));
+		_screen = ShowWin;
 	}
 
 	async void OnLost()
@@ -279,23 +311,52 @@ public partial class Main : Node
 		if (_state != State.GameOver)
 			return;
 		_endReady = true;
+		ShowGameOver();
+	}
+
+	void ShowGameOver()
+	{
 		ShowScreen("GAME OVER", new Line[]
 		{
 			new($"FINAL SCORE  {GameState.I.Score:N0}", 44, new Color(1f, 0.95f, 0.6f)),
-			new(EndPrompt(), 30, Colors.White, true),
-		}, new Color(1f, 0.35f, 0.25f));
+		}.Concat(EndPrompt()), new Color(1f, 0.35f, 0.25f));
+		_screen = ShowGameOver;
 	}
 
-	static string EndPrompt()
+	static IEnumerable<Line> EndPrompt()
 	{
 		if (!Net.I.IsOnline())
-			return "[ENTER]  back to title";
+			return new Line[] { new("[ENTER]  back to title", 30, Colors.White, true, Godot.Key.Enter) };
 		return Net.I.IsHost()
-			? "[ENTER]  play again with everyone     [ESC]  quit to title"
-			: "Waiting for the host to start another round...     [ESC]  leave";
+			? new Line[]
+			{
+				new("[ENTER]  play again with everyone", 30, Colors.White, true, Godot.Key.Enter),
+				new("[ESC]  quit to title", 26, Colors.White, Tap: Godot.Key.Escape),
+			}
+			: new Line[]
+			{
+				new("Waiting for the host to start another round...", 30, Colors.White, true),
+				new("[ESC]  leave", 26, Colors.White, Tap: Godot.Key.Escape),
+			};
 	}
 
 	// --- input ---------------------------------------------------------------------------
+
+	public override void _Notification(int what)
+	{
+		// Android back button and app switching.
+		if (what == NotificationWMGoBackRequest)
+		{
+			if (_state == State.Title)
+				GetTree().Quit();
+			else
+				MenuKey(Godot.Key.Escape);
+		}
+		else if (what == NotificationApplicationPaused && _state == State.Playing)
+		{
+			SetPaused(true);
+		}
+	}
 
 	public override void _UnhandledInput(InputEvent e)
 	{
@@ -335,12 +396,20 @@ public partial class Main : Node
 					ToTitle();
 				else if (k == Godot.Key.L)
 					JoinGame("127.0.0.1");
+				else if (k == Godot.Key.A)
+					ShowAddress();
 				else if (k >= Godot.Key.Key1 && k <= Godot.Key.Key9)
 				{
 					int i = (int)(k - Godot.Key.Key1);
 					if (i < _browseList.Count)
 						JoinGame(_browseList[i]);
 				}
+				break;
+			case State.Address:
+				if (k == Godot.Key.Escape)
+					Browse();
+				else if (enter && _address != null)
+					JoinAddress(_address.Text);
 				break;
 			case State.Lobby:
 				if (k == Godot.Key.Escape)
@@ -382,9 +451,11 @@ public partial class Main : Node
 		foreach (var c in _overlay.GetChildren())
 			c.QueueFree();
 		_blinkers.Clear();
+		_screen = null;
+		_address = null;
 	}
 
-	void ShowScreen(string title, IEnumerable<Line> lines, Color? titleColor = null)
+	VBoxContainer ShowScreen(string title, IEnumerable<Line> lines, Color? titleColor = null)
 	{
 		ClearOverlay();
 		var root = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -410,12 +481,42 @@ public partial class Main : Node
 				v.AddChild(new Control { CustomMinimumSize = new Vector2(0, line.Size) });
 				continue;
 			}
-			var l = _hud.MakeLabel(line.Text, line.Size, line.Color);
+			bool button = TouchControls.Active && line.Tap != null;
+			// On a touch screen the options become buttons, without the "[1]" key hints.
+			var text = button ? Regex.Replace(line.Text, @"^\[[^\]]+\]\s+", "") : line.Text;
+			var l = _hud.MakeLabel(text, line.Size, line.Color);
 			l.HorizontalAlignment = HorizontalAlignment.Center;
-			v.AddChild(l);
-			if (line.Blink)
+			Control hit = l;
+			if (button)
+			{
+				var panel = Hud.MakePanel(new Vector2(480, 0));
+				panel.AddChild(l);
+				var center = new CenterContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+				center.AddChild(panel);
+				v.AddChild(center);
+				hit = panel;
+			}
+			else
+			{
+				v.AddChild(l);
+			}
+			if (line.Tap is Key tap)
+			{
+				hit.MouseFilter = Control.MouseFilterEnum.Stop;
+				hit.MouseDefaultCursorShape = Control.CursorShape.PointingHand;
+				hit.GuiInput += ev =>
+				{
+					if (ev is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left })
+					{
+						hit.AcceptEvent();
+						MenuKey(tap);
+					}
+				};
+			}
+			if (line.Blink && !button)
 				_blinkers.Add(l);
 		}
+		return v;
 	}
 
 	void ShowTitle()
@@ -424,15 +525,16 @@ public partial class Main : Node
 		{
 			new("2K27  ·  CANYON OF THE GLORBS", 34, new Color(0.5f, 0.9f, 1f)),
 			new("", 24, Colors.White),
-			new("[1]  SOLO GAME", 38, Colors.White, true),
-			new("[2]  HOST LAN GAME", 38, Colors.White),
-			new("[3]  JOIN LAN GAME", 38, Colors.White),
+			new("[1]  SOLO GAME", 38, Colors.White, true, Godot.Key.Key1),
+			new("[2]  HOST LAN GAME", 38, Colors.White, Tap: Godot.Key.Key2),
+			new("[3]  JOIN LAN GAME", 38, Colors.White, Tap: Godot.Key.Key3),
 			new("", 24, Colors.White),
 			new("Pogo across the canyon, find the 4 lost parts of the STAR HOPPER, and blast off!", 22, new Color(0.9f, 0.9f, 0.9f)),
-			new(Hud.Help, 20, new Color(0.8f, 0.85f, 0.9f)),
+			new(Hud.Controls, 20, new Color(0.8f, 0.85f, 0.9f)),
 			new("", 10, Colors.White),
 			new(_status != "" ? _status : " ", 24, new Color(1f, 0.55f, 0.45f)),
 		});
+		_screen = ShowTitle;
 	}
 
 	void ShowBrowse()
@@ -449,13 +551,69 @@ public partial class Main : Node
 		{
 			var ip = _browseList[i];
 			var h = Net.I.Hosts[ip];
-			lines.Add(new($"[{i + 1}]  {h.Name}   {ip}   {h.Players}/{Net.MaxPlayers} players", 32, Colors.White));
+			lines.Add(new($"[{i + 1}]  {h.Name}   {ip}   {h.Players}/{Net.MaxPlayers} players", 32, Colors.White, Tap: Godot.Key.Key1 + i));
 		}
 		if (Net.I.ListenError != "")
 			lines.Add(new(Net.I.ListenError, 22, new Color(1f, 0.55f, 0.45f)));
 		lines.Add(new("", 16, Colors.White));
-		lines.Add(new("[L]  join a game on this PC (localhost)        [ESC]  back", 24, new Color(0.85f, 0.85f, 0.85f)));
+		lines.Add(new("[A]  type in the host's address", 26, new Color(0.85f, 0.85f, 0.85f), Tap: Godot.Key.A));
+		if (!TouchControls.Active)
+			lines.Add(new("[L]  join a game on this PC (localhost)", 24, new Color(0.85f, 0.85f, 0.85f), Tap: Godot.Key.L));
+		lines.Add(new("[ESC]  back", 24, new Color(0.85f, 0.85f, 0.85f), Tap: Godot.Key.Escape));
 		ShowScreen("JOIN LAN GAME", lines);
+		_screen = ShowBrowse;
+	}
+
+	/// <summary>Join by typing the host's IP, for networks that block the LAN search.</summary>
+	void ShowAddress()
+	{
+		_state = State.Address;
+		Net.I.StopListening();
+		var v = ShowScreen("JOIN BY ADDRESS", new Line[]
+		{
+			new("Type the LAN address shown on the host's HOSTING screen:", 28, new Color(0.6f, 0.9f, 1f)),
+			new("", 90, Colors.White),
+			new("[ENTER]  join", 32, Colors.White, Tap: Godot.Key.Enter),
+			new("[ESC]  back", 26, new Color(0.85f, 0.85f, 0.85f), Tap: Godot.Key.Escape),
+		});
+		var last = FileAccess.FileExists(LastAddressFile) ? FileAccess.GetFileAsString(LastAddressFile).StripEdges() : "";
+		if (last == "" && Net.I.LanAddresses().FirstOrDefault() is string mine)
+			last = mine[..(mine.LastIndexOf('.') + 1)];
+		_address = new LineEdit
+		{
+			Text = last,
+			PlaceholderText = "192.168.1.20",
+			CustomMinimumSize = new Vector2(520, 76),
+			Alignment = HorizontalAlignment.Center,
+			VirtualKeyboardType = LineEdit.VirtualKeyboardTypeEnum.Url,
+		};
+		_address.AddThemeFontOverride("font", Kit.Font);
+		_address.AddThemeFontSizeOverride("font_size", 40);
+		_address.TextSubmitted += JoinAddress;
+		var center = new CenterContainer();
+		center.AddChild(_address);
+		// Put the field in place of the spacer under the prompt.
+		var spacer = v.GetChild(2);
+		v.AddChild(center);
+		v.MoveChild(center, 2);
+		v.RemoveChild(spacer);
+		spacer.QueueFree();
+		_address.GrabFocus();
+		_address.CaretColumn = last.Length;
+	}
+
+	void JoinAddress(string text)
+	{
+		var ip = text.StripEdges();
+		if (!ip.IsValidIPAddress())
+		{
+			Sfx.I.Play("denied");
+			return;
+		}
+		using (var f = FileAccess.Open(LastAddressFile, FileAccess.ModeFlags.Write))
+			f?.StoreString(ip);
+		Sfx.I.Play("menu");
+		JoinGame(ip);
 	}
 
 	void ShowLobby()
@@ -470,7 +628,8 @@ public partial class Main : Node
 				new("Others on your network can pick JOIN LAN GAME to find you.", 24, new Color(0.9f, 0.9f, 0.9f)),
 				new($"Your LAN address: {(addrs != "" ? addrs : "unknown")}  (UDP port {Net.GamePort})", 22, new Color(0.8f, 0.85f, 0.9f)),
 				new("", 16, Colors.White),
-				new("[ENTER]  start the game        [ESC]  cancel", 30, Colors.White, true),
+				new("[ENTER]  start the game", 30, Colors.White, true, Godot.Key.Enter),
+				new("[ESC]  cancel", 26, Colors.White, Tap: Godot.Key.Escape),
 			});
 		}
 		else
@@ -481,15 +640,18 @@ public partial class Main : Node
 				new(_status, 30, new Color(0.6f, 0.9f, 1f)),
 				new(waiting ? $"Waiting for the host to start... ({n} players)" : " ", 30, Colors.White, true),
 				new("", 16, Colors.White),
-				new("[ESC]  cancel", 26, new Color(0.85f, 0.85f, 0.85f)),
+				new("[ESC]  cancel", 26, new Color(0.85f, 0.85f, 0.85f), Tap: Godot.Key.Escape),
 			});
 		}
+		_screen = ShowLobby;
 	}
 
 	public override void _Process(double deltaD)
 	{
 		float delta = (float)deltaD;
 		_blink += delta;
+		_touch.InGame = _state == State.Playing && _level?.LocalPlayer != null;
+		_touch.Player = _level?.LocalPlayer;
 		foreach (var l in _blinkers)
 			if (IsInstanceValid(l))
 				l.Modulate = new Color(1, 1, 1, 0.35f + 0.65f * Mathf.Abs(Mathf.Sin(_blink * 3f)));
@@ -543,6 +705,27 @@ public partial class Main : Node
 		}
 		if (_args.TryGetValue("demo", out var demo))
 			RunDemo(demo);
+		if (_args.TryGetValue("icon", out var icon))
+			MakeIcon(icon);
+	}
+
+	/// <summary>Saves a close-up of the hero as the app icon (--icon=file.png), then quits.</summary>
+	async void MakeIcon(string path)
+	{
+		_hud.Visible = false;
+		GetViewport().GetCamera2D().Zoom = Vector2.One * 3.2f;
+		await Wait(1.5f);
+		await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+		var img = GetViewport().GetTexture().GetImage();
+		var p = _level.LocalPlayer;
+		var c = p.GetGlobalTransformWithCanvas() * new Vector2(0, -80);
+		int side = 300;
+		var r = new Rect2I((int)c.X - side / 2, (int)c.Y - side / 2, side, side);
+		img = img.GetRegion(r.Intersection(new Rect2I(Vector2I.Zero, img.GetSize())));
+		img.Resize(512, 512, Image.Interpolation.Lanczos);
+		img.SavePng(path);
+		GD.Print($"ICON saved {path}");
+		GetTree().Quit();
 	}
 
 	/// <summary>
@@ -564,11 +747,22 @@ public partial class Main : Node
 		{
 			var parts = step.Split(':');
 			var acts = parts[0].Split('+').Where(names.ContainsKey).Select(a => names[a]).ToList();
-			foreach (var a in acts)
-				Input.ActionPress(a);
+			bool touch = TouchControls.Active;
+			for (int i = 0; i < acts.Count; i++)
+			{
+				if (touch)
+					Tap(i, _touch.TouchPointFor(acts[i]), true);
+				else
+					Input.ActionPress(acts[i]);
+			}
 			await Wait(parts.Length > 1 ? parts[1].ToFloat() : 0.1f);
-			foreach (var a in acts)
-				Input.ActionRelease(a);
+			for (int i = 0; i < acts.Count; i++)
+			{
+				if (touch)
+					Tap(i, _touch.TouchPointFor(acts[i]), false);
+				else
+					Input.ActionRelease(acts[i]);
+			}
 			await ToSignal(GetTree(), SceneTree.SignalName.PhysicsFrame);
 		}
 		await Wait(1f);
@@ -578,6 +772,13 @@ public partial class Main : Node
 			await Wait(0.2f);
 			GetTree().Quit();
 		}
+	}
+
+	/// <summary>Sends a finger press or release at a canvas position, as the touch screen would.</summary>
+	void Tap(int finger, Vector2 canvasPos, bool pressed)
+	{
+		var pos = GetViewport().GetFinalTransform() * canvasPos;
+		Input.ParseInputEvent(new InputEventScreenTouch { Index = finger, Position = pos, Pressed = pressed });
 	}
 
 	async void DemoShots(string dir, System.Func<bool> running)

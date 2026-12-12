@@ -35,7 +35,7 @@ public static class Kit
 
 	public static SystemFont Font => _font ??= new SystemFont
 	{
-		FontNames = new[] { "Bahnschrift", "Segoe UI", "Arial" },
+		FontNames = new[] { "Bahnschrift", "Segoe UI", "Roboto", "Arial", "sans-serif" },
 		FontWeight = 700,
 	};
 

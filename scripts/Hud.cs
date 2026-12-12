@@ -13,6 +13,9 @@ public partial class Hud : CanvasLayer
 	public Player Player;
 
 	public const string Help = "A D / ARROWS move · SPACE jump · SHIFT pogo (hold SPACE for a super bounce) · CTRL / F fire (hold W / UP to aim up) · S+SPACE drop through · ESC menu";
+	public const string TouchHelp = "Left thumb: run (push up to aim up, down + JUMP to drop through) · POGO toggles the pogo stick · hold JUMP on the pogo for a super bounce";
+
+	public static string Controls => TouchControls.Active ? TouchHelp : Help;
 	public static readonly Color Frame = new(0.35f, 0.8f, 1f, 0.9f);
 	static readonly Color PanelBg = new(0.04f, 0.09f, 0.18f, 0.78f);
 	static readonly Color Cyan = new(0.45f, 0.9f, 1f);
@@ -35,6 +38,8 @@ public partial class Hud : CanvasLayer
 	float _msgT;
 	Label _help;
 	float _helpT;
+	Radar _radar;
+	VBoxContainer _obj;
 	float _boost;
 
 	public override void _Ready()
@@ -129,28 +134,18 @@ public partial class Hud : CanvasLayer
 		tr.AddChild(boostPanel);
 
 		// Bottom-right: radar with the objective bar beside it.
-		var radar = new Radar { HudRef = this, CustomMinimumSize = new Vector2(230, 230), Size = new Vector2(230, 230) };
-		radar.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
-		radar.OffsetLeft = -254;
-		radar.OffsetTop = -254;
-		radar.OffsetRight = -24;
-		radar.OffsetBottom = -24;
-		root.AddChild(radar);
-		var obj = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
-		obj.AddThemeConstantOverride("separation", 4);
-		obj.SetAnchorsPreset(Control.LayoutPreset.BottomRight);
-		obj.GrowHorizontal = Control.GrowDirection.Begin;
-		obj.GrowVertical = Control.GrowDirection.Begin;
-		obj.OffsetRight = -262;
-		obj.OffsetBottom = -34;
-		root.AddChild(obj);
+		// (With touch controls the thumbs need the bottom corners, so Layout() moves these.)
+		_radar = new Radar { HudRef = this };
+		root.AddChild(_radar);
+		_obj = new VBoxContainer { Alignment = BoxContainer.AlignmentMode.End };
+		_obj.AddThemeConstantOverride("separation", 4);
+		root.AddChild(_obj);
 		_partsList = MakeLabel("", 17, new Color(0.85f, 0.9f, 1f));
-		_partsList.HorizontalAlignment = HorizontalAlignment.Right;
-		obj.AddChild(_partsList);
+		_obj.AddChild(_partsList);
 		var objPanel = MakePanel(new Vector2(0, 0));
 		_parts = MakeLabel("RECOVER SHIP PARTS: 0/4", 26);
 		objPanel.AddChild(_parts);
-		obj.AddChild(objPanel);
+		_obj.AddChild(objPanel);
 
 		// Top-centre: online status.
 		_online = MakeLabel("", 20, new Color(0.6f, 0.9f, 1f));
@@ -173,15 +168,12 @@ public partial class Hud : CanvasLayer
 		// Bottom-left: controls help.
 		_help = MakeLabel(Help, 18, new Color(0.9f, 0.9f, 0.9f));
 		_help.AutowrapMode = TextServer.AutowrapMode.WordSmart;
-		_help.AnchorTop = 1f;
-		_help.AnchorBottom = 1f;
-		_help.OffsetLeft = 20;
-		_help.OffsetRight = 760;
-		_help.OffsetTop = -70;
 		root.AddChild(_help);
 
 		GameState.I.Changed += Refresh;
 		GameState.I.Message += ShowMessage;
+		TouchControls.ActiveChanged += Layout;
+		Layout();
 		Refresh();
 	}
 
@@ -189,6 +181,43 @@ public partial class Hud : CanvasLayer
 	{
 		GameState.I.Changed -= Refresh;
 		GameState.I.Message -= ShowMessage;
+		TouchControls.ActiveChanged -= Layout;
+	}
+
+	/// <summary>
+	/// Keyboard: radar and objective bottom-right, help bottom-left. Touch: radar under the
+	/// top-right panels, objective bottom-centre and help between the thumbs.
+	/// </summary>
+	void Layout()
+	{
+		bool touch = TouchControls.Active;
+		float rs = touch ? 180f : 230f;
+		_radar.SetAnchorsPreset(Control.LayoutPreset.TopRight);
+		_radar.AnchorTop = _radar.AnchorBottom = touch ? 0f : 1f;
+		_radar.OffsetRight = -24;
+		_radar.OffsetLeft = -24 - rs;
+		_radar.OffsetTop = touch ? 236 : -24 - rs;
+		_radar.OffsetBottom = _radar.OffsetTop + rs;
+
+		_obj.SetAnchorsPreset(touch ? Control.LayoutPreset.CenterBottom : Control.LayoutPreset.BottomRight);
+		_obj.GrowHorizontal = touch ? Control.GrowDirection.Both : Control.GrowDirection.Begin;
+		_obj.GrowVertical = Control.GrowDirection.Begin;
+		_obj.OffsetLeft = 0;
+		_obj.OffsetTop = 0;
+		_obj.OffsetRight = touch ? 0 : -262;
+		_obj.OffsetBottom = touch ? -18 : -34;
+		_obj.Alignment = BoxContainer.AlignmentMode.End;
+		_partsList.HorizontalAlignment = touch ? HorizontalAlignment.Center : HorizontalAlignment.Right;
+
+		_help.Text = Controls;
+		_help.HorizontalAlignment = touch ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+		_help.AnchorLeft = touch ? 0.28f : 0f;
+		_help.AnchorRight = touch ? 0.72f : 0f;
+		_help.AnchorTop = _help.AnchorBottom = touch ? 0.6f : 1f;
+		_help.OffsetLeft = touch ? 0 : 20;
+		_help.OffsetRight = touch ? 0 : 760;
+		_help.OffsetTop = touch ? 0 : -70;
+		_help.OffsetBottom = touch ? 0 : -10;
 	}
 
 	public void StartRound()
@@ -228,7 +257,7 @@ public partial class Hud : CanvasLayer
 	};
 
 	/// <summary>Slanted dark-blue tab with a cyan edge, as in the concept HUD.</summary>
-	static PanelContainer MakePanel(Vector2 minSize, float skew = -0.25f)
+	public static PanelContainer MakePanel(Vector2 minSize, float skew = -0.25f)
 	{
 		var p = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore, CustomMinimumSize = minSize };
 		var sb = new StyleBoxFlat
@@ -296,7 +325,7 @@ public partial class Hud : CanvasLayer
 		_pogoFill.AnchorRight = _boost;
 		_pogoFill.Color = _boost > 0.9f ? new Color(1f, 0.85f, 0.3f) : new Color(1f, 0.55f, 0.15f);
 		_pogoIcon.Modulate = pogo ? Colors.White : new Color(1, 1, 1, 0.35f);
-		_pogoLabel.Text = pogo ? (_boost > 0.9f ? "SUPER BOUNCE!" : "POGO BOOST") : "POGO  [SHIFT]";
+		_pogoLabel.Text = pogo ? (_boost > 0.9f ? "SUPER BOUNCE!" : "POGO BOOST") : (TouchControls.Active ? "POGO" : "POGO  [SHIFT]");
 		_pogoLabel.Modulate = pogo ? Colors.White : new Color(1, 1, 1, 0.6f);
 		if (Net.I.IsOnline())
 		{

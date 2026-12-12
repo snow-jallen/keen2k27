@@ -26,11 +26,42 @@ metal ledges · Esc menu. Gamepads work too.
 Glorbs only shove you around; jump on one to stun it. Klankers, drones, drone shots,
 acid and crystal spikes cost a life. You can bounce off a klanker's head.
 
+On a touch screen: drag anywhere on the left half for a thumb stick (left/right run, push
+up to aim up, down + JUMP drops through ledges); JUMP, POGO and FIRE sit under the right
+thumb, with a pause button at the top. Menu options become buttons. The touch controls
+show on phones and as soon as any screen is touched, and hide again when a keyboard or
+gamepad is used.
+
 ## Multiplayer
 
 From the title screen press **2** to host or **3** to find games on the LAN (**L** joins a
-game on the same PC). Uses UDP ports 47777 (discovery) and 47778 (game); allow Godot
-through Windows Firewall on the host.
+game on the same PC, **A** types in the host's address). Uses UDP ports 47777 (discovery)
+and 47778 (game); allow Godot through Windows Firewall on the host. Phones and PCs can
+play together on the same Wi-Fi. If the search finds nothing (some routers block
+broadcasts), use **type in the host's address** with the address shown on the host's
+HOSTING screen.
+
+## Android
+
+`export_presets.cfg` has an Android preset (arm64, package `edu.snow.pogopatrol2k27`,
+landscape, immersive). It needs, once:
+
+1. The Godot 4.7.2 .NET export templates (Editor > Manage Export Templates, or unzip the
+   `android_*` files from the `.tpz` into `%APPDATA%/Godot/export_templates/4.7.2.stable.mono`).
+2. The Android SDK with `platform-tools` and `build-tools`, plus JDK 17 or newer, set in
+   Editor Settings > Export > Android (`android_sdk_path`, `java_sdk_path`) along with a
+   debug keystore.
+
+Then build a debug APK:
+
+```
+Godot_v4.7.2-stable_mono_win64_console.exe --headless --path . --export-debug Android build/android/PogoPatrol2K27.apk
+```
+
+Install it with `adb install -r build/android/PogoPatrol2K27.apk`, or copy the APK to the
+phone and open it (allow installs from unknown sources). Mobile uses the Compatibility
+renderer. Test the touch layout on a PC with `-- --touch` (add `--resolution 1600x720`
+for a phone-shaped window); a `--demo` script then taps the on-screen buttons.
 
 ## Code map
 
@@ -43,6 +74,7 @@ through Windows Firewall on the host.
 - `scripts/Pickup.cs`, `LevelObjects.cs` (doors, hover platforms, acid, checkpoints), `Rocket.cs`
 - `scripts/GameState.cs`, `Net.cs`, `Sfx.cs` - autoloads (team state, LAN, synthesized sounds)
 - `scripts/Hud.cs`, `Kit.cs` - HUD and radar, drawing helpers
+- `scripts/TouchControls.cs` - on-screen thumb stick and buttons for phones and tablets
 
 ## Art
 

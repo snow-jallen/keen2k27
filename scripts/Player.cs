@@ -306,6 +306,8 @@ public partial class Player : CharacterBody2D
 		CollisionMask = 0;
 		Sfx.I.Play("death");
 		if (IsLocal)
+		{
+			Input.VibrateHandheld(220);
 			GameState.I.Say(reason switch
 			{
 				"fell" => "Watch your step!",
@@ -313,6 +315,7 @@ public partial class Player : CharacterBody2D
 				"acid" => "Acid! Not a good swimming pool.",
 				_ => "Zapped!",
 			});
+		}
 	}
 
 	void DeathProcess(float delta)
