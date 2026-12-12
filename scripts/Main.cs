@@ -545,7 +545,10 @@ public partial class Main : Node
 			new("Searching the LAN for games...", 30, new Color(0.6f, 0.9f, 1f), true),
 			new("", 16, Colors.White),
 		};
-		if (_browseList.Count == 0)
+		// iOS blocks LAN broadcasts unless Apple grants the multicast entitlement.
+		if (_browseList.Count == 0 && OS.HasFeature("ios"))
+			lines.Add(new("iPhones and iPads can't search the LAN. Type in the host's address below.", 24, new Color(0.85f, 0.85f, 0.85f)));
+		else if (_browseList.Count == 0)
 			lines.Add(new("No games found yet. Ask a friend to pick HOST LAN GAME.", 24, new Color(0.85f, 0.85f, 0.85f)));
 		for (int i = 0; i < Mathf.Min(_browseList.Count, 9); i++)
 		{

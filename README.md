@@ -63,6 +63,29 @@ phone and open it (allow installs from unknown sources). Mobile uses the Compati
 renderer. Test the touch layout on a PC with `-- --touch` (add `--resolution 1600x720`
 for a phone-shaped window); a `--demo` script then taps the on-screen buttons.
 
+## iOS
+
+There is an iOS preset too, but Godot can only export C# games for iOS **on a Mac**. On
+Windows it stops with "requires macOS". On a Mac you need:
+
+1. Xcode, the .NET 8 SDK, Godot 4.7.2 .NET and its export templates.
+2. An Apple ID signed in to Xcode. A free account can put the game on your own iPhone for
+   7 days at a time; a paid developer account ($99/yr) lasts a year and allows TestFlight.
+3. Your Team ID in the iOS preset (`application/app_store_team_id`, found in Xcode >
+   Settings > Accounts).
+
+Then export:
+
+```
+godot --headless --path . --export-debug iOS build/ios/PogoPatrol2K27.ipa
+```
+
+That writes `build/ios/PogoPatrol2K27.ipa` plus the Xcode project next to it. Open the
+`.xcodeproj` in Xcode, plug in the phone, pick it as the run target and press Run. The first time, the iPhone needs Developer Mode on (Settings > Privacy &
+Security) and asks to allow the game on the local network. iOS blocks the LAN search, so
+an iPhone joins by typing in the host's address, and a PC joins an iPhone host the same
+way, using the address on the iPhone's HOSTING screen.
+
 ## Code map
 
 - `scripts/Main.cs` - menus, lobby, round flow, debug switches (`--selftest`, `--autostart`, ...)
